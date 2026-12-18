@@ -1,0 +1,25 @@
+# Сгенерированное Unity — не в репозитории
+/Library/
+/Temp/
+/Logs/
+/UserSettings/
+/obj/
+/Obj/
+/.vs/
+/.vscode/
+
+# Результаты сборки
+/build/
+
+# Файлы проекта IDE, пересоздаются Unity
+*.csproj
+*.sln
+*.slnx
+*.user
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
