@@ -1,5 +1,6 @@
-// Открытый рельеф вместо воксельных чанков: один статический меш из сетки
-// World.HG (1025², ячейка 2 м, сглаженные нормали), цвет вершин — классы
+// Открытый рельеф вместо воксельных чанков: статическая земля из сетки
+// World.HG (1025², ячейка 2 м), разбитая на тайлы 128 м ради отсечения
+// невидимого в кадре и тенях, цвет вершин — классы
 // World.SurfFromH (тропа — классом DIRT, отдельной ленты больше нет);
 // деревья/камни/кусты — free-ассет Kenney Nature Kit (CC0, VmxAssets) на
 // детерминированной сетке 8 м, слитые в четыре статических меша. Позиции в
@@ -14,10 +15,19 @@ namespace Vmx
 {
     public static class VmxTerrain
     {
+        // материал ветра для кустов/травы (десктопный пресет): клон
+        // chunkMat с keyword VmxWind — создаётся в VmxGame.BootWorld после
+        // настройки текстур; null (lite) — всё рисуется обычным материалом
+        public static Material WindMat;
         public static GameObject Build(Transform root, Material mat, PropHash props, out int propCount)
         {
+            // замер фаз построения (мс от входа в Build): BOOT-T в VmxGame
+            // даёт только сумму, а чинить старт надо по частям
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             propCount = FillProps(root, mat, props);
+            Debug.Log("BOOT-T props " + sw.ElapsedMilliseconds);
             GameObject go = BuildGround(root, mat);
+            Debug.Log("BOOT-T groundMesh " + sw.ElapsedMilliseconds);
             return go;
         }
 
@@ -30,6 +40,9 @@ namespace Vmx
         // террейна-движка, которых Shader.Find здесь не видит.
         static GameObject BuildGround(Transform root, Material mat)
         {
+            // точечные таймеры фаз: Parallel.For не дал ожидаемого ускорения —
+            // надо увидеть, какая именно часть съедает секунды
+            var swg = System.Diagnostics.Stopwatch.StartNew();
             int n = World.N;
             // Визуальный меш в 1 м (2049²): на ячейке 2 м новый пильчатый
             // рельеф давал лестничные ступени и «мятую фольгу» на склонах
@@ -42,12 +55,20 @@ namespace Vmx
             int m = lite ? n : 2 * n - 1;
             double cf = lite ? World.CELL : World.CELL * 0.5;
             float[] fh = new float[m * m];
-            for (int iz = 0; iz < m; iz++)
+            // строки независимы — Parallel.For (те же числа на ядрах; на WebGL
+            // IL2CPP однопоточный, там просто последовательно)
+            System.Threading.Tasks.Parallel.For(0, m, iz =>
+            {
                 for (int ix = 0; ix < m; ix++)
                     fh[iz * m + ix] = World.HAt(ix * cf - World.HALF, iz * cf - World.HALF);
+            });
+            Debug.Log("BOOT-T ghN " + swg.ElapsedMilliseconds);
             Vector3[] vs = new Vector3[m * m];
             Color32[] cs = new Color32[m * m];
-            for (int iz = 0; iz < m; iz++)
+            // вершинный цикл (18 выборок HAt на вершину — самая жирная часть
+            // террейна) строчно независим: Parallel.For
+            System.Threading.Tasks.Parallel.For(0, m, iz =>
+            {
                 for (int ix = 0; ix < m; ix++)
                 {
                     int k = iz * m + ix;
@@ -113,36 +134,79 @@ namespace Vmx
                         (byte)Math.Min(255, c[2] * b * 255),
                         (byte)(cls * 36 + 18));
                 }
-            int[] tris = new int[(m - 1) * (m - 1) * 6];
-            int w = 0;
-            for (int iz = 0; iz < m - 1; iz++)
-                for (int ix = 0; ix < m - 1; ix++)
+            });
+            Debug.Log("BOOT-T verts " + swg.ElapsedMilliseconds);
+            // нормали — градиент высот, общие для соседних тайлов: у тайлов
+            // крайние вершины продублированы, и RecalculateNormals по тайлу
+            // дал бы шов освещения на каждой границе
+            Vector3[] ns = new Vector3[m * m];
+            for (int iz = 0; iz < m; iz++)
+                for (int ix = 0; ix < m; ix++)
                 {
-                    int v00 = iz * m + ix, v10 = v00 + 1, v01 = v00 + m, v11 = v01 + 1;
-                    tris[w++] = v00; tris[w++] = v11; tris[w++] = v10;
-                    tris[w++] = v00; tris[w++] = v01; tris[w++] = v11;
+                    int k = iz * m + ix;
+                    double gx = (fh[k + (ix < m - 1 ? 1 : 0)] - fh[k - (ix > 0 ? 1 : 0)]) / ((ix > 0 && ix < m - 1 ? 2 : 1) * cf);
+                    double gz = (fh[k + (iz < m - 1 ? m : 0)] - fh[k - (iz > 0 ? m : 0)]) / ((iz > 0 && iz < m - 1 ? 2 : 1) * cf);
+                    Vector3 nn = new Vector3((float)-gx, 1f, (float)-gz).normalized;
+                    ns[k] = nn;
                 }
-            Mesh mesh = new Mesh();
-            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            mesh.vertices = vs;
-            mesh.colors32 = cs;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            mesh.RecalculateBounds();
+            Debug.Log("BOOT-T norms " + swg.ElapsedMilliseconds);
+            // Земля — сетка тайлов TN×TN (128 м) вместо одного меша на весь
+            // остров: один меш всегда целиком в кадре и в теневом проходе
+            // (8,4 млн треугольников на десктопе), тайлы за пределами кадра и
+            // теневой дистанции движок отсекает по границам
+            const int TN = 16;
+            int ts = (m - 1) / TN, w1 = ts + 1;
             GameObject go = new GameObject("ground");
             go.transform.SetParent(root, false);
-            go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+            Vector3[] tv = new Vector3[w1 * w1], tn = new Vector3[w1 * w1];
+            Color32[] tc = new Color32[w1 * w1];
+            int[] tris = new int[ts * ts * 6];
+            for (int tz = 0; tz < TN; tz++)
+                for (int tx = 0; tx < TN; tx++)
+                {
+                    int vo = tz * ts * m + tx * ts;
+                    for (int iz = 0; iz <= ts; iz++)
+                        for (int ix = 0; ix <= ts; ix++)
+                        {
+                            int sk = vo + iz * m + ix, dk = iz * w1 + ix;
+                            tv[dk] = vs[sk]; tc[dk] = cs[sk]; tn[dk] = ns[sk];
+                        }
+                    int w = 0;
+                    for (int iz = 0; iz < ts; iz++)
+                        for (int ix = 0; ix < ts; ix++)
+                        {
+                            int v00 = iz * w1 + ix, v10 = v00 + 1, v01 = v00 + w1, v11 = v01 + 1;
+                            tris[w++] = v00; tris[w++] = v11; tris[w++] = v10;
+                            tris[w++] = v00; tris[w++] = v01; tris[w++] = v11;
+                        }
+                    Mesh mesh = new Mesh();
+                    if (w1 * w1 > 65535) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                    mesh.vertices = tv;
+                    mesh.normals = tn;
+                    mesh.colors32 = tc;
+                    mesh.triangles = tris;
+                    mesh.RecalculateBounds();
+                    GameObject tg = new GameObject("ground " + tx + "," + tz);
+                    tg.transform.SetParent(go.transform, false);
+                    tg.AddComponent<MeshFilter>().sharedMesh = mesh;
+                    tg.AddComponent<MeshRenderer>().sharedMaterial = mat;
+                }
+            Debug.Log("BOOT-T tiles " + swg.ElapsedMilliseconds);
             return go;
         }
 
-        // Коллизия земли для нативной физики колёс: упрощённый меш с той же
-        // сетки HG с шагом 2 ячейки (4 м, ~132 тыс. треугольников) — полный
-        // визуальный меш (2 млн) для MeshCollider избыточен на старте.
+        // Коллизия земли для нативной физики колёс: меш с той же сетки HG с
+        // шагом 1 ячейка (2 м, ~2.1 млн треугольников). Было st=2 (4 м, 132 тыс.
+        // треугольников): визуал — билинея в 1 м, а коллайдер — плоские 4-м
+        // грани, и подвеска на скорости тыкалась в их рёбра — «спотыкания обо
+        // что-то невидимое» (жалоба пользователя). Вершины st=1 стоят на том
+        // же сетке HG, что интерполирует визуал, — хорда не больше ячейки.
         // Трение — высокое: колёса не должны скользить на крутых склонах.
         public static GameObject BuildGroundCollider(Transform root)
         {
-            int n = World.N, st = 2, m = (n - 1) / st + 1;
+            // где секунды коллайдера: меш или BVH MeshCollider — меряем
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int n = World.N, st = 1, m = (n - 1) / st + 1;
             float[] HG = World.HG;
             Vector3[] vs = new Vector3[m * m];
             for (int iz = 0; iz < m; iz++)
@@ -169,11 +233,13 @@ namespace Vmx
             mesh.triangles = tris;
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
+            Debug.Log("BOOT-T collMesh " + sw.ElapsedMilliseconds);
             GameObject go = new GameObject("ground collider");
             go.transform.SetParent(root, false);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             MeshCollider mc = go.AddComponent<MeshCollider>();
             mc.sharedMesh = mesh;
+            Debug.Log("BOOT-T collBVH " + sw.ElapsedMilliseconds);
             mc.sharedMaterial = new PhysicsMaterial
             {
                 dynamicFriction = 1.1f,
@@ -212,7 +278,24 @@ namespace Vmx
         // (цветы/трава, без коллизии), каменные сады (плиты)
         static int FillProps(Transform root, Material mat, PropHash props)
         {
-            MB trees = new MB(), rocks = new MB(), shrubs = new MB(), tufts = new MB();
+            // пропсы — тем же тайлам 256 м (8×8), а не четыре меша на весь
+            // остров: дальние тайлы не рисуются в кадре и в тенях
+            const int PTN = 8;
+            double PTS = World.WORLD / PTN;
+            MB[][] ptiles = new MB[PTN * PTN][];
+            MB TB(int kind, double x, double z)
+            {
+                int tx = M.ClampI((int)Math.Floor((x + World.HALF) / PTS), 0, PTN - 1);
+                int tz = M.ClampI((int)Math.Floor((z + World.HALF) / PTS), 0, PTN - 1);
+                MB[] b = ptiles[tx * PTN + tz];
+                if (b == null)
+                {
+                    b = new MB[4];
+                    for (int i = 0; i < 4; i++) b[i] = new MB();
+                    ptiles[tx * PTN + tz] = b;
+                }
+                return b[kind];
+            }
             int count = 0;
             // сетка 6 м вместо 8: мир выходил пустым (ряды пикетов на горизонте,
             // скриншоты смоки108) — плотность ×1.8
@@ -247,12 +330,12 @@ namespace Vmx
                         if (M.Hash2(pi * 41 + 7, pj * 43 + 11) < 0.10)
                         {
                             double ch = 1.0 + jx * 1.2;
-                            Put(shrubs, props, PICK(CACT, jz), px, pz, h, ch, yaw, -1, 0, 0.5);
+                            Put(TB(2, px, pz), props, PICK(CACT, jz), px, pz, h, ch, yaw, -1, 0, 0.5);
                             count++;
                         }
                         else if (M.Hash2(pi * 3 + 29, pj * 5 + 17) < 0.16)
                         {
-                            Put(shrubs, props, PICK(FLAT, jz), px, pz, h, 0.5 + jx * 0.4, yaw, -1, 0, 0);
+                            Put(TB(2, px, pz), props, PICK(FLAT, jz), px, pz, h, 0.5 + jx * 0.4, yaw, -1, 0, 0);
                             count++;
                         }
                         continue;
@@ -261,10 +344,14 @@ namespace Vmx
                     double lkD = Math.Sqrt((px - World.LAKEC.x) * (px - World.LAKEC.x) + (pz - World.LAKEC.z) * (pz - World.LAKEC.z));
                     if (h < 2.6 && (Math.Sqrt(px * px + pz * pz) > 620 || lkD < 170))
                     {
-                        if (M.Hash2(pi * 7 + 41, pj * 11 + 3) < 0.16)
+                        // пальма только на сухом песке: посаженная под воду
+                        // (h < SEA) читалась как «висящая в воздухе» —
+                        // погружённый ствол сквозь воду не видно (скрин
+                        // 142); ниже и короче, крона не уводится на 10 м
+                        if (h > World.SEA + 0.6 && M.Hash2(pi * 7 + 41, pj * 11 + 3) < 0.16)
                         {
-                            double ph2 = 6 + jx * 4;
-                            Put(trees, props, PICK(PALM, jz), px, pz, h, ph2, yaw, -1, 0, 0.6);
+                            double ph2 = 4.5 + jx * 3;
+                            Put(TB(0, px, pz), props, PICK(PALM, jz), px, pz, h, ph2, yaw, -1, 0, 0.6);
                             count++;
                         }
                         continue;
@@ -276,13 +363,13 @@ namespace Vmx
                         if (jx < jm * 0.9)
                         {
                             double th = 6.5 + jz * 4;
-                            Put(trees, props, jz < 0.5 ? PICK(PALM, jx) : PICK(OAK, jx), px, pz, h, th, yaw, -1, 0, 0.65);
+                            Put(TB(0, px, pz), props, jz < 0.5 ? PICK(PALM, jx) : PICK(OAK, jx), px, pz, h, th, yaw, -1, 0, 0.65);
                             count++;
                         }
                         else if (M.Hash2(pi * 5 + 19, pj * 23 + 29) < jm * 0.8)
                         {
                             double qx = px + 2.6, qz = pz + 2.6;
-                            Put(shrubs, props, PICK(BUSH, jx), qx, qz, World.HAt(qx, qz), 0.9 + jx * 0.5, yaw, -1, 0, 0.55);
+                            Put(TB(2, px, pz), props, PICK(BUSH, jx), qx, qz, World.HAt(qx, qz), 0.9 + jx * 0.5, yaw, -1, 0, 0.55);
                             count++;
                         }
                         continue;
@@ -296,7 +383,7 @@ namespace Vmx
                         // конусов на референсе — лес разной высоты и оттенка
                         double th = (6 + jz * 5) * (0.75 + 0.7 * M.Hash2(pi * 91 + 13, pj * 83 + 29));
                         string tn = jx > fm * 0.45 ? PICK(OAK, jz) : PICK(PINE, jz);
-                        Put(trees, props, tn, px, pz, h, th, yaw, -1, 0, 0.6 + jz * 0.2,
+                        Put(TB(0, px, pz), props, tn, px, pz, h, th, yaw, -1, 0, 0.6 + jz * 0.2,
                             (M.Hash2(pi * 47 + 5, pj * 59 + 7) - 0.5) * 0.16);
                         count++;
                     }
@@ -305,13 +392,14 @@ namespace Vmx
                         // снежники: ели со снежной шапкой (snowY в локальных
                         // координатах модели: выше — белый)
                         double th = 5 + jz * 4;
-                        Put(trees, props, PICK(PINE, jz), px, pz, h, th, yaw, 0.45, 0.85, 0.6);
+                        Put(TB(0, px, pz), props, PICK(PINE, jz), px, pz, h, th, yaw, 0.45, 0.85, 0.6);
                         count++;
                     }
-                    else if (M.Hash2(pi * 29 + 3, pj * 23 + 11) < 0.08)
+                    else if (M.Hash2(pi * 29 + 3, pj * 23 + 11) < 0.08 * VmxQuality.VegMul)
                     {
-                        // луга: цветы и трава — декорация без коллизии
-                        Put(tufts, props, jx < 0.5 ? PICK(FLOW, jz) : PICK(FLAT, jz), px, pz, h, 0.35 + jx * 0.3, yaw, -1, 0, 0);
+                        // луга: цветы и трава — декорация без коллизии;
+                        // плотность ×VegMul (десктоп 2.2, lite 1.0)
+                        Put(TB(3, px, pz), props, jx < 0.5 ? PICK(FLOW, jz) : PICK(FLAT, jz), px, pz, h, 0.35 + jx * 0.3, yaw, -1, 0, 0);
                         count++;
                     }
                     // каменные сады: плиты Kenney убраны (пользователь),
@@ -322,14 +410,18 @@ namespace Vmx
             {
                 ObstDef O = World.CR_OBST[i];
                 double oh = World.HAt(O.x, O.z);
-                if (O.log) Put(rocks, props, i % 2 == 0 ? "log" : "log_large", O.x, O.z, oh, 0.6, i * 1.3, -1, 0, 1.2);
-                else Put(rocks, props, i % 2 == 0 ? "rock_largeA" : "rock_largeB", O.x, O.z, oh, 1.8 + O.r * 0.4, i * 1.3, -1, 0, O.r * 0.8);
+                if (O.log) Put(TB(1, O.x, O.z), props, i % 2 == 0 ? "log" : "log_large", O.x, O.z, oh, 0.6, i * 1.3, -1, 0, 1.2);
+                else Put(TB(1, O.x, O.z), props, i % 2 == 0 ? "rock_largeA" : "rock_largeB", O.x, O.z, oh, 1.8 + O.r * 0.4, i * 1.3, -1, 0, O.r * 0.8);
                 count++;
             }
-            AddMesh(root, mat, trees, "props trees");
-            AddMesh(root, mat, rocks, "props rocks");
-            AddMesh(root, mat, shrubs, "props shrubs");
-            AddMesh(root, mat, tufts, "props tufts");
+            string[] pnames = { "trees", "rocks", "shrubs", "tufts" };
+            for (int pi2 = 0; pi2 < ptiles.Length; pi2++)
+            {
+                if (ptiles[pi2] == null) continue;
+                string tileName = (pi2 / PTN) + "," + (pi2 % PTN);
+                for (int k = 0; k < 4; k++)
+                    AddMesh(root, mat, ptiles[pi2][k], "props " + pnames[k] + " " + tileName);
+            }
             return count;
         }
         static void AddMesh(Transform root, Material mat, MB mb, string name)
@@ -337,8 +429,32 @@ namespace Vmx
             if (mb.p.Count == 0) return;
             GameObject go = new GameObject(name);
             go.transform.SetParent(root, false);
-            go.AddComponent<MeshFilter>().sharedMesh = mb.ToMesh();
-            go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+            Mesh mesh = mb.ToMesh();
+            // ветер (десктопный пресет): кустам и траве пишем flex в uv.x —
+            // высота над землёй, нормированная на тип (травы 0.7 м, кустов
+            // 1.3 м); материал ветра качает вершины по этому каналу. Деревья
+            // (коллайдеры в PropHash) и камни не трогаем — меш стоит, а
+            // коллизии от него всё равно независимы
+            bool veg = VmxQuality.Wind && WindMat != null &&
+                       (name.Contains("shrubs") || name.Contains("tufts"));
+            if (veg)
+            {
+                Vector3[] vs = mesh.vertices;
+                Vector2[] uvs = new Vector2[vs.Length];
+                float hmax = name.Contains("tufts") ? 0.7f : 1.3f;
+                for (int i = 0; i < vs.Length; i++)
+                {
+                    double gh = World.HAt(vs[i].x, vs[i].z);
+                    uvs[i] = new Vector2((float)Math.Clamp((vs[i].y - gh) / hmax, 0.0, 1.0), 0);
+                }
+                mesh.uv = uvs;
+            }
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = veg ? WindMat : mat;
+            // трава и цветы теней не отбрасывают: на их масштабе тень не видна,
+            // а в теневой проход попадали все тайлы
+            if (name.Contains("tufts")) mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         }
         static bool InBox(FeatureBox FR, double px, double pz)
         {

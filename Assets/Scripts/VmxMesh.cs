@@ -176,21 +176,67 @@ namespace Vmx
             go.AddComponent<MeshRenderer>().sharedMaterial = mat;
         }
 
+        // материал воды для VmxGame: зеркальная камера подписывает на него
+        // _ReflTex (desktop-пресет); null на lite
+        public static Material WaterMat;
+
         public static GameObject BuildWater()
         {
             GameObject go = GameObject.CreatePrimitive(PrimitiveType.Plane);
             go.name = "water";
+            // слой 30 «water»: камера отражения её не рендерит (иначе вода
+            // отразилась бы сама в себе); основная камера видит все слои
+            go.layer = 30;
             go.transform.localScale = new Vector3(2600 / 10, 1, 2600 / 10);
             go.transform.position = new Vector3(0, (float)World.SEA, 0);
-            Material m = VmxMaterial();
-            // тот же оттенок что и класс WATER террейна (World.COL[5]): раньше
-            // плоскость была голубой, а вода на суше — кислотной бирюзой
-            m.color = new Color(0.10f, 0.27f, 0.40f, 0.78f);
-            // шейдер читает _BaseColor (Properties), а material.color — это _Color
-            m.SetColor("_BaseColor", new Color(0.10f, 0.27f, 0.40f, 1f));
+            // «реалистичнее»: прозрачная вода с френелем/бликом/пеной у
+            // берега (Vmx/Water, Resources). Lite-пресет и отсутствие
+            // шейдера в билде — старый непрозрачный путь без изменений
+            Shader ws = Shader.Find("Vmx/Water");
+            Material m;
+            if (VmxQuality.WaterFx && ws != null)
+            {
+                m = new Material(ws);
+                // тот же оттенок что и класс WATER террейна (World.COL[5])
+                m.SetColor("_WaterColor", new Color(0.10f, 0.27f, 0.40f, 1f));
+                m.SetColor("_SkyColor", new Color(0.605f, 0.675f, 0.762f, 1f));
+                m.SetColor("_SunColor", new Color(1f, 0.90f, 0.78f, 1f));
+                // пена у берега — по карте высот террейна (не depth-текстуре
+                // камеры: её сэмпл на прозрачном проходе давал мусор и пена
+                // покрывала всю гладь, сборка 141)
+                m.SetTexture("_WaterHeight", BuildHeightTex());
+                WaterMat = m;
+            }
+            else
+            {
+                m = VmxMaterial();
+                // шейдер Vmx/VertexLit непрозрачный: альфа вершины на экран не
+                // идёт, вода всегда плотная — задаём только цвет через _BaseColor
+                // (material.color ищет _Color, которого в шейдере нет)
+                m.SetColor("_BaseColor", new Color(0.10f, 0.27f, 0.40f, 1f));
+            }
             go.GetComponent<Renderer>().sharedMaterial = m;
             UnityEngine.Object.Destroy(go.GetComponent<Collider>());
             return go;
+        }
+
+        // Карта высот для пены воды: World.HG → RFloat 1025². Пиксель (ix,iz)
+        // держит высоту мира (ix*CELL-HALF, iz*CELL-HALF) — та же сетка, что
+        // и у террейна; шейдер Vmx/Water сэмплирует её по мировым XZ
+        static Texture2D BuildHeightTex()
+        {
+            int n = World.N;
+            Texture2D t = new Texture2D(n, n, TextureFormat.RFloat, false, true);
+            t.wrapMode = TextureWrapMode.Clamp;
+            Color[] cols = new Color[n * n];
+            for (int i = 0; i < n * n; i++)
+            {
+                float h = World.HG[i];
+                cols[i] = new Color(h, h, h, 1f);
+            }
+            t.SetPixels(cols);
+            t.Apply(false, true);
+            return t;
         }
 
         // Standard-шейдер в билде не гарантирован (Shader.Find вернёт null,
@@ -199,8 +245,9 @@ namespace Vmx
         public static Material VmxMaterial()
         {
             Material src = Resources.Load<Material>("VmxMat");
+            // проект на URP: шейдера Standard здесь нет, запас — URP Lit
             if (src != null) return new Material(src);
-            return new Material(Shader.Find("Standard"));
+            return new Material(Shader.Find("Universal Render Pipeline/Lit"));
         }
     }
 }

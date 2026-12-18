@@ -21,6 +21,14 @@ namespace Vmx
         public double damage; public double lastAir = -99, airT, airPeak;
         public double sf, sfv, sr, srv, prevSl; // подвеска: ход и скорость перед/зад
         public double wheelie;
+        // курвы: whAng — тангаж на заднем колесе (рад, 0 = оба колеса на земле),
+        // whVel — скорость его роста; wShift — перенос веса (+1 вперёд, −1 назад)
+        public double whAng, whVel, wShift;
+        // C1-C3: drift — превышение бокового сцепления (0..1, камера/звук);
+        // loadF/loadR — доля веса на переднем/заднем колесе (продольный
+        // перенос веса), aLong — сглаженное продольное ускорение;
+        // suspV — скорость удара подвески (мелкая тряска камеры), prevSpd
+        public double drift, aLong, loadF = 0.45, loadR = 0.55, suspV, prevSpd;
         public double flipRot, whipRot; public int combo; public double comboT;
         public double stuckT, repairT, stuckX, stuckZ;
         public bool onFoot; public int phint = -1; // портаж
@@ -38,8 +46,8 @@ namespace Vmx
         public Func<PtH> sp; // доп. точка спавна (кершер)
     }
 
-    public class PlayerKeys { public bool gas, brake, steerL, steerR, leanL, leanR, jump; public double touchSteer; }
-    public class BotKeys { public bool gas, brake; public double steer, lean; }
+    public class PlayerKeys { public bool gas, brake, steerL, steerR, leanL, leanR, weightF, weightB, jump; public double touchSteer; }
+    public class BotKeys { public bool gas, brake; public double steer, lean, wshift; }
 
     public struct WhoopsCoord { public double t, s, len; }
 
@@ -83,6 +91,8 @@ namespace Vmx
         public static bool CurBrake() { return pk.brake || bk.brake; }
         public static double CurSteer() { return M.Clamp(((pk.steerR ? 1 : 0) - (pk.steerL ? 1 : 0)) + pk.touchSteer + bk.steer, -1, 1); }
         public static double CurLean() { return M.Clamp(((pk.leanR ? 1 : 0) - (pk.leanL ? 1 : 0)) + bk.lean, -1, 1); }
+        // перенос веса вперёд/назад: ↑ стрелка = вперёд (+1), ↓ стрелка = назад (−1)
+        public static double CurWeight() { return M.Clamp(((pk.weightF ? 1 : 0) - (pk.weightB ? 1 : 0)) + bk.wshift, -1, 1); }
 
         public static void AddDamage(double v)
         {
@@ -283,7 +293,10 @@ namespace Vmx
                     if (VmxVehicle.Inst != null) VmxVehicle.Inst.DampSpeed(0.4);
                     AddDamage(0.1);
                     shake = Math.Min(1, shake + 0.5); Sfx("crash");
-                    Log("WASHOUT sl=" + b.slopeFwd.ToString("F2") + " sp=" + b.speed.ToString("F1") + " at " + b.x.ToString("F0") + "," + b.z.ToString("F0"));
+                    // HIT-* пишутся всегда (не под botlog): по логу видно,
+                    // какой именно триггер сработал, когда игрок говорит
+                    // «врезался в невидимое»
+                    UnityEngine.Debug.Log("HIT washout sl=" + b.slopeFwd.ToString("F2") + " sp=" + b.speed.ToString("F1") + " at " + b.x.ToString("F0") + "," + b.z.ToString("F0"));
                 }
                 // монолит — вертикальная грудка: байк отскакивает назад
                 if (!b.air && b.crashT <= 0 && wallUp && b.speed > 5 && World.HardWallNear(b.x, b.z))
@@ -292,7 +305,7 @@ namespace Vmx
                     if (VmxVehicle.Inst != null) VmxVehicle.Inst.KickBack(2);
                     AddDamage(0.08); shake = 1; Sfx("crash");
                     botHitP = new V2(b.x, b.z); botHitT = 10; botHitSide = 0; botRevT = 1.5;
-                    Log("HARDWALL at " + b.x.ToString("F0") + "," + b.z.ToString("F0"));
+                    UnityEngine.Debug.Log("HIT hardwall at " + b.x.ToString("F0") + "," + b.z.ToString("F0"));
                 }
                 // пропы: быстрый удар — краш, медленный тык в сторону
                 if (!b.air)
@@ -304,13 +317,16 @@ namespace Vmx
                             if (hit != null) return;
                             double dx = b.x - p.x, dz = b.z - p.z;
                             double d = Math.Sqrt(dx * dx + dz * dz);
-                            if (d < p.r + 0.7)
+                            // кольцо удара r+0.25, было r+0.7: лишние 0.45 м
+                            // вокруг ствола были невидимыми — байк «врезался
+                            // во что-то» рядом с деревом на пустом месте
+                            if (d < p.r + 0.25)
                             {
                                 if (sp0 > 5) { hit = p; hitP = p; }
                                 else
                                 {
                                     double px = dx / (d != 0 ? d : 1), pz = dz / (d != 0 ? d : 1);
-                                    if (VmxVehicle.Inst != null) VmxVehicle.Inst.PushTo(p.x + px * (p.r + 0.7), p.z + pz * (p.r + 0.7));
+                                    if (VmxVehicle.Inst != null) VmxVehicle.Inst.PushTo(p.x + px * (p.r + 0.25), p.z + pz * (p.r + 0.25));
                                     if (Auto && botHitP == null) { botHitP = new V2(p.x, p.z); botHitT = 16; botHitSide = 0; botRevT = 1.2; }
                                 }
                             }
@@ -326,7 +342,7 @@ namespace Vmx
                         // тот же камень второй раз — помним дольше
                         bool sameP = botHitP.HasValue && Math.Sqrt((hitP.x - botHitP.Value.x) * (hitP.x - botHitP.Value.x) + (hitP.z - botHitP.Value.z) * (hitP.z - botHitP.Value.z)) < 4;
                         botHitP = new V2(hitP.x, hitP.z); botHitT = sameP ? 26 : 16; botHitSide = 0; botRevT = 1.9;
-                        Log("CRASH sp=" + sp0.ToString("F1") + " at " + b.x.ToString("F0") + "," + b.z.ToString("F0") +
+                        UnityEngine.Debug.Log("HIT prop sp=" + sp0.ToString("F1") + " at " + b.x.ToString("F0") + "," + b.z.ToString("F0") +
                             " prop=" + hitP.x.ToString("F1") + "," + hitP.z.ToString("F1") + " r=" + hitP.r);
                     }
                 }

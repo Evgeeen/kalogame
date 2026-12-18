@@ -63,6 +63,10 @@ namespace Vmx
         // песок/грязь/снег смягчены: с прежними 0.50/0.62/0.45 топ на прямой
         // выходил ~35 км/ч даже на ровном (тяга против сопротивления), теперь 50+
         public static readonly double[] SURF_DRAG = { 0.25, 0.42, 0.22, 0.50, 0.35, 1.40, 0.38 };
+        // C1: боковое сцепление (снос). Ниже продольного (SURF_GRIP): на
+        // грязи/снегу/воде предел ниже и байк валит в повороте, на траве и
+        // грунте держит как раньше. Порядок классов: GRASS SAND ROCK MUD DIRT WATER SNOW
+        public static readonly double[] MU_LAT = { 1.00, 0.75, 0.95, 0.45, 0.90, 0.30, 0.45 };
         public static readonly string[] SURF_NAME = { "трава", "песок", "камень", "грязь", "грунт", "вода", "снег" };
         public static readonly double[][] COL = {
             new double[]{0.25,0.37,0.20}, new double[]{0.76,0.68,0.45}, new double[]{0.48,0.49,0.52}, new double[]{0.35,0.27,0.19},
@@ -186,7 +190,7 @@ namespace Vmx
             {
                 int i0 = i > 3 ? i - 4 : 0, i1 = i < PTS.Count - 4 ? i + 4 : PTS.Count - 1;
                 double a0 = Math.Atan2(PTS[i].z - PTS[i0].z, PTS[i].x - PTS[i0].x);
-                double a1 = Math.Atan2(PTS[i1].z - PTS[i].x, PTS[i].x - PTS[i0].x);
+                double a1 = Math.Atan2(PTS[i1].z - PTS[i].z, PTS[i1].x - PTS[i].x);
                 CURV.Add(M.AngWrap(a1 - a0) / ((i1 - i0) * 2));
             }
             for (int i = 1; i < PTS.Count - 1; i++) CURV[i] = (CURV[i - 1] + CURV[i] + CURV[i + 1]) / 3;
@@ -1097,14 +1101,36 @@ namespace Vmx
         public static float[] HG = new float[0];
         public static float[] CLIFF = new float[0];
         public static bool[] FEAT = new bool[0];
+        // поле расстояния до скрытой колеи (TrackFrame2 в центре каждой ячейки
+        // 2 м): вершинный цикл террейна (4.2 млн вершин) звал TrackFrame2 на
+        // каждую — ~90 проверок сегментов, это было 6 с groundMesh (BOOT-T
+        // verts). SurfFromH теперь берёт d bilinearly из TRKD — одна выборка
+        public static float[] TRKD = new float[0];
 
         public static void BuildGrid(List<PtH> taskTargets)
         {
+            // точечные таймеры фаз: Parallel.For по ячейкам не дал ускорения —
+            // видно ли, какая часть BuildGrid на самом деле дорогая
+            var swb = System.Diagnostics.Stopwatch.StartNew();
             InitTrack();
+            UnityEngine.Debug.Log("BOOT-T bTrack " + swb.ElapsedMilliseconds);
+            // поле колеи один раз по ячейкам 2 м (1 млн TrackFrame2 вместо
+            // ~8 млн в вершинном цикле) — см. комментарий к TRKD
+            TRKD = new float[N * N];
+            System.Threading.Tasks.Parallel.For(0, N, iz =>
+            {
+                double z = iz * CELL - HALF;
+                for (int ix = 0; ix < N; ix++)
+                    TRKD[iz * N + ix] = (float)TrackFrame2(ix * CELL - HALF, z).d;
+            });
+            UnityEngine.Debug.Log("BOOT-T bTrkD " + swb.ElapsedMilliseconds);
             HG = new float[N * N];
             CLIFF = new float[N * N];
             FEAT = new bool[N * N];
-            for (int iz = 0; iz < N; iz++)
+            // строки сетки независимы (каждая ячейка — чистая аналитика от
+            // (x,z)), поэтому Parallel.For: те же числа, но на ядрах. На WebGL
+            // IL2CPP однопоточный — там Parallel.For просто последовательно
+            System.Threading.Tasks.Parallel.For(0, N, iz =>
             {
                 double z = iz * CELL - HALF;
                 for (int ix = 0; ix < N; ix++)
@@ -1118,9 +1144,12 @@ namespace Vmx
                     FEAT[k] = Math.Abs(feat) > 0.02;
                     CLIFF[k] = (float)Math.Max(ButteCliff(x, z), CanyonCliff(x, z));
                 }
-            }
+            });
+            UnityEngine.Debug.Log("BOOT-T bCells " + swb.ElapsedMilliseconds);
             SlopeLimit();
+            UnityEngine.Debug.Log("BOOT-T bSlope " + swb.ElapsedMilliseconds);
             RouteSmooth();
+            UnityEngine.Debug.Log("BOOT-T bRoute " + swb.ElapsedMilliseconds);
             // после нивелиации переснять высоты POI задач
             PASS.h = HAt(PASS.x, PASS.z);
             PEAK.h = HAt(PEAK.x, PEAK.z);
@@ -1128,6 +1157,7 @@ namespace Vmx
             CalibJungle();
             InitClear(taskTargets);
             FindCaches();
+            UnityEngine.Debug.Log("BOOT-T bRest " + swb.ElapsedMilliseconds);
         }
 
         // глобальный лимит уклона 0.72: грунт подъезжен везде, кроме уступов
@@ -1300,8 +1330,23 @@ namespace Vmx
         public static int SurfFromH(double x, double z, double h, double sl)
         {
             if (h < SEA + 0.05) return WATER;
-            TrackFrame tf = TrackFrame2(x, z);
-            if (tf.ti >= 0 && tf.d < 5) return DIRT;   // тропа 10 м вдоль скрытой колеи
+            // тропа 10 м вдоль скрытой колеи: расстояние до трека из
+            // предрасчитанного поля TRKD (bilinear, как HAt); до BuildGrid
+            // поля нет — запасной путь через TrackFrame2
+            if (TRKD.Length == N * N)
+            {
+                double fx = (x + HALF) / CELL, fz = (z + HALF) / CELL;
+                int ix = M.ClampI((int)Math.Floor(fx), 0, N - 2), iz = M.ClampI((int)Math.Floor(fz), 0, N - 2);
+                double tx = fx - ix, tz = fz - iz;
+                int i0 = iz * N + ix;
+                double d = M.Lerp(M.Lerp(TRKD[i0], TRKD[i0 + 1], tx), M.Lerp(TRKD[i0 + N], TRKD[i0 + N + 1], tx), tz);
+                if (d < 5) return DIRT;
+            }
+            else
+            {
+                TrackFrame tf = TrackFrame2(x, z);
+                if (tf.ti >= 0 && tf.d < 5) return DIRT;
+            }
             if (InZone(x, z)) return DIRT;
             // стенки и бермы карьера — камень независимо от высоты
             double qux = (x - QUARRY.x) / 150.0, quz = (z - QUARRY.z) / 115.0;

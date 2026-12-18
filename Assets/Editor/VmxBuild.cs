@@ -168,6 +168,11 @@ public static class VmxBuild
         // просит framework.js.gz и ждёт gzip-заголовок → сжатый билд не парсится.
         // Отключаем сжатие: файлы лежат как есть, любой сервер отдаёт.
         PlayerSettings.WebGL.compressionFormat = UnityEditor.WebGLCompressionFormat.Disabled;
+        // без отладочных символов: с ними компилятор кладёт в wasm имена и
+        // отладочную информацию (-g), файл выходит ~52 МБ и финальный
+        // wasm-opt -O2 гоняет его 9–18 минут на всех ядрах. Цена — в стеке
+        // исключений браузера остаются адреса без имён функций
+        PlayerSettings.WebGL.debugSymbolMode = UnityEditor.WebGLDebugSymbolMode.Off;
         if (Build(BuildTarget.WebGL, "build/webgl") != 0) EditorApplication.Exit(1);
     }
 

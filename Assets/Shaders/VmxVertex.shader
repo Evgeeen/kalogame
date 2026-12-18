@@ -16,6 +16,7 @@ Shader "Vmx/VertexLit"
     Properties
     {
         _BaseColor ("Base Color", Color) = (1, 1, 1, 1)
+        _WindAmp ("Wind Amplitude", Float) = 0.06
         _DirtTex ("Dirt", 2D) = "white" {}
         _GrassTex ("Grass", 2D) = "white" {}
         _RockTex ("Rock", 2D) = "white" {}
@@ -34,6 +35,15 @@ Shader "Vmx/VertexLit"
             #pragma fragment frag
             // GPU instancing: террейн рисует деревья/камни инстансами прототипов
             #pragma multi_compile_instancing
+            // detail-bump (десктопный пресет VmxQuality.DetailBump): keyword
+            // включает высокочастотное пертурирование нормали; на lite-ветка
+            // вырезана компилятором, стоимость нулевая
+            #pragma multi_compile _ VmxDetailBump
+            // ветер (десктопный пресет VmxQuality.Wind): покачивание вершин,
+            // у которых в UV.x записан flex 0..1 (основание 0, макушка 1).
+            // Пишет его AddMesh для тайлов shrubs/tufts; деревья с коллайдерами
+            // этот материал не получают — коллайдеры не дрейфуют
+            #pragma multi_compile _ VmxWind
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/ShaderVariablesFunctions.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
@@ -43,6 +53,7 @@ Shader "Vmx/VertexLit"
             // у воды — синий: примитив Plane не имеет vertex colors
             CBUFFER_START(UnityPerMaterial)
                 half4 _BaseColor;
+                float _WindAmp;
             CBUFFER_END
 
             TEXTURE2D(_DirtTex); SAMPLER(sampler_DirtTex);
@@ -56,6 +67,9 @@ Shader "Vmx/VertexLit"
                 float4 positionOS : POSITION;
                 float3 normalOS : NORMAL;
                 float4 color : COLOR;
+                // uv.x = flex ветра (пишет AddMesh для shrubs/tufts); у
+                // остальных мешей канала нет — семантика читается нулём
+                float2 uv : TEXCOORD0;
             };
             struct Varyings
             {
@@ -110,8 +124,24 @@ Shader "Vmx/VertexLit"
             Varyings vert(Attributes IN)
             {
                 Varyings OUT;
-                OUT.positionCS = TransformObjectToHClip(IN.positionOS.xyz);
                 OUT.positionWS = TransformObjectToWorld(IN.positionOS.xyz);
+            #if defined(VmxWind)
+                // ветер: две рассинхронные синусоиды по фазе в мировых XZ —
+                // соседи не качаются синхронно; смещение гасится у основания
+                // (flex=0) и растёт к макушке (flex=1); Y просаживается
+                // пропорционально отклону, чтобы трава не «вставала дыбом»
+                float fl = IN.uv.x;
+                if (fl > 0.001)
+                {
+                    float t = _Time.y;
+                    float2 w0 = OUT.positionWS.xz;
+                    float sw = sin(t * 1.7 + w0.x * 0.45 + w0.y * 0.31) * 0.62
+                             + sin(t * 2.9 + w0.x * 0.21 - w0.y * 0.44) * 0.38;
+                    OUT.positionWS.xz += float2(sw, sin(t * 2.2 + w0.y * 0.37) * 0.5) * fl * _WindAmp;
+                    OUT.positionWS.y -= abs(sw) * fl * _WindAmp * 0.12;
+                }
+            #endif
+                OUT.positionCS = TransformWorldToHClip(OUT.positionWS);
                 OUT.normalWS = TransformObjectToWorldNormal(IN.normalOS);
                 OUT.color = IN.color;
                 OUT.fogFactor = ComputeFogFactorZ0ToFar(OUT.positionCS.z);
@@ -190,6 +220,18 @@ Shader "Vmx/VertexLit"
                     col += step(0.82, sp) * 0.22;
                     col = lerp(col, float3(0.85, 0.90, 1.0), 0.10);
                 }
+                // бленд классов по склону: пологие откосы получают ЕДВА
+                // заметную каменную подложку поверх класса вершины. Первая
+                // версия (порог 0.72, сила 0.7) закрашивала травяные склоны
+                // в серую плесень (скриншот 140-а) — сила 0.35 и порог 0.62,
+                // камень проступает только на крутых улонах
+                if (cls < 4.5 && n.y < 0.62)
+                {
+                    float rk = 1.0 - saturate((n.y - 0.30) / 0.32);
+                    col = lerp(col,
+                               col * triplanar(w3, uvxz, uvxy, uvzy, _RockTex, sampler_RockTex) * 1.02,
+                               rk * 0.35);
+                }
                 // бамп: градиент верхней проекции класс-текстуры пертурирует
                 // нормаль — скаты и бермы перестают выглядеть отлитыми
                 float e = 1.5 / 512.0;
@@ -210,6 +252,19 @@ Shader "Vmx/VertexLit"
                 else if (cls > 5.5 && cls < 6.5) tz = SAMPLE_TEXTURE2D(_SnowTex, sampler_SnowTex, uvxz + float2(0, e)).r;
                 if (cls < 4.5 || cls > 5.5)
                     n = normalize(n - float3(tx - t0, 0, tz - t0) * 2.2);
+            #if defined(VmxDetailBump)
+                // detail-bump (десктоп): высокочастотная крапинка нормали —
+                // конечная разность value-noise на масштабе ~0.35 м, без
+                // новых ассетов. Те же классы, что и у основного бампа
+                if (cls < 4.5 || cls > 5.5)
+                {
+                    float e2 = 0.02;
+                    float d0 = vnoise(w * 2.8) + 0.5 * vnoise(w * 7.0);
+                    float dx = vnoise((w + float2(e2, 0)) * 2.8) + 0.5 * vnoise((w + float2(e2, 0)) * 7.0);
+                    float dz = vnoise((w + float2(0, e2)) * 2.8) + 0.5 * vnoise((w + float2(0, e2)) * 7.0);
+                    n = normalize(n - float3(dx - d0, 0, dz - d0) * 0.9);
+                }
+            #endif
                 // свет после бампа: нормаль с пертурбацией от градиента
                 // текстуры должна менять и прямой, и hemi-член
                 float nl = max(0, dot(n, L.direction)) * sh;

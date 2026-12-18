@@ -105,7 +105,7 @@ namespace Vmx
 
         static AudioClip Make(string tag)
         {
-            int n = (int)(SR * (tag == "crash" ? 0.35 : 0.18));
+            int n = (int)(SR * ((tag == "crash" || tag == "drift") ? 0.35 : 0.18));
             float[] data = new float[n];
             for (int i = 0; i < n; i++)
             {
@@ -134,6 +134,10 @@ namespace Vmx
                         break;
                     case "flag":
                         s = Math.Sin(t * 2 * Math.PI * 880);
+                        break;
+                    case "drift":
+                        // снос: шум, модулированный частотой трения покрышки
+                        s = (M.Hash2(i, 7) - 0.5) * (0.55 + 0.45 * Math.Sin(t * 2 * Math.PI * 23));
                         break;
                     default:
                         s = (M.Hash2(i, 5) - 0.5);

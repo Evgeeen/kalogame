@@ -23,7 +23,12 @@ namespace Vmx
         const double KS = 16000;      // пружина, Н/м на колесо
         const double CS = 2200;       // демпфер
         const double FMAX = 30000;    // предел силы подвески
-        const double T0 = 1650;       // тяга заднего колеса, Н
+        const double T0 = 2300;       // тяга заднего колеса, Н: спорт-эндурик
+                                      // (просьба пользователя — «ускоряется
+                                      // резче, 30-40 сил на вес ~100 кг»).
+                                      // было 1650 — на грунте стартовое a ~9.3
+                                      // м/с²; стало ~12.7, пробуксовка на
+                                      // старте есть и это нормально (эндуро)
         const double VMAX = 26;       // м/с, на которой тяга заканчивается
         const double BRK = 2600;      // тормоз, Н
         const double LATK = 10.0;     // боковое сцепление, 1/с: скорость догоняет
@@ -38,6 +43,7 @@ namespace Vmx
 
         double steerSm;
         double prevYaw;               // курс предыдущего шага: ω для наклона в повороте
+        bool driftWas;                // фронт срыва сцепления: звук сноса один раз
         bool prevAir;
         double lastVy;
         bool bootLogged;
@@ -69,6 +75,9 @@ namespace Vmx
             rb.isKinematic = Sim.bike.onFoot;
             steerSm = 0;
             prevAir = false;
+            Sim.bike.whAng = 0; Sim.bike.whVel = 0; Sim.bike.wShift = 0;
+            Sim.bike.drift = 0; Sim.bike.suspV = 0; Sim.bike.prevSpd = 0; Sim.bike.aLong = 0;
+            Sim.bike.loadF = 0.45; Sim.bike.loadR = 0.55;
             SyncBike();
             prevYaw = Sim.bike.yaw;   // после телепорта курса дельты нет — спайка ω не лезет
         }
@@ -108,8 +117,12 @@ namespace Vmx
             // «на земле» — только в пределах хода подвески: прыжок выше 1.5 м
             // должен считаться полётом для трюков
             bool grounded = (gF && hf.distance < 1.5f) || (gR && hr.distance < 1.5f);
-            if (gF && hf.distance < 1.5f) ApplySusp(hf);
-            if (gR && hr.distance < 1.5f) ApplySusp(hr);
+            double vnF = (gF && hf.distance < 1.5f) ? ApplySusp(hf) : 0;
+            double vnR = (gR && hr.distance < 1.5f) ? ApplySusp(hr) : 0;
+            // C3: скорость удара подвески — мелкая тряска камеры; в воздухе
+            // только затухает
+            double suspImp = Math.Max(Math.Abs(vnF), Math.Abs(vnR));
+            b.suspV = Math.Max(b.suspV * Math.Max(0, 1 - dt * 5), grounded ? suspImp : 0);
             // страховка от погружения: грубый меш-коллайдер в низинах выше
             // World.HAt, и установка не должна проваливаться в него
             if (grounded)
@@ -118,6 +131,12 @@ namespace Vmx
                 if (gR && hr.point.y > topY) topY = hr.point.y;
                 if (rb.position.y < topY + 0.15f)
                 {
+                    // диагностика «врезаюсь в невидимое»: сильный сноп —
+                    // телепорт вверх, это удар; пишем в лог с координатой
+                    float dy = topY + 0.15f - rb.position.y;
+                    if (dy > 0.25f)
+                        Debug.Log("SNAP dy=" + dy.ToString("F2") + " at " +
+                                  rb.position.x.ToString("F0") + "," + rb.position.z.ToString("F0"));
                     Vector3 p = rb.position;
                     p.y = topY + 0.15f;
                     rb.position = p;
@@ -148,6 +167,19 @@ namespace Vmx
             double slF = gr.x * fx0 + gr.z * fz0;
             double latG = gr.x * rx0 + gr.z * rz0;
 
+            // ---- C2: продольный перенос веса. Под газом зад приседает и
+            // получает больше сцепления, под тормозом нос — перед разгружается
+            // на спуске и срывается раньше. Визуал подвески (comp) уже даёт
+            // тангаж рамы; здесь — только пределы тяги и washout ----
+            double aLong = M.Clamp((spd - b.prevSpd) / Math.Max(dt, 1e-4), -12, 12);
+            b.prevSpd = spd;
+            b.aLong += (aLong - b.aLong) * Math.Min(1, dt * 8);
+            // доля веса: ΔN/W = a·h_cg/(WBASE·g), h_cg 0.6 м (ЦМ ниже оси
+            // на 0.3, колёсная база 0.8); статика 0.55/0.45 — зад гружёнен
+            double shift = M.Clamp(b.aLong * 0.6 / (WBASE * 9.8), -0.35, 0.35);
+            b.loadR = M.Clamp(0.55 + shift, 0.15, 0.95);
+            b.loadF = M.Clamp(0.45 - shift, 0.05, 0.85);
+
             // ---- тяга и тормоз: сила по курсу в ЦМ. В контактных точках
             // плечи давали тангаж-кувырок при старте (замер sign1) ----
             b.slip = 0;
@@ -158,16 +190,30 @@ namespace Vmx
                     // срез тяги квадратичный: линейный (1-spd/VMAX) душил уже
                     // на 8 м/с (67% тяги) и потолок прямой выходил ~30 км/ч
                     // даже на идеальной плоскости (замер 124)
-                    double tq = T0 * health * (0.35 + 0.65 * grip) * M.Clamp(1 - Math.Pow(M.Clamp(Math.Max(0, spd) / VMAX, 0, 1), 2), 0.25, 1);
+                    // ползажа сцепления смягчена (0.35+0.65 → 0.5+0.5): спорт-
+                    // эндурик на траве/песке должен тянуть, а не ползти
+                    double tq = T0 * health * (0.5 + 0.5 * grip) * M.Clamp(1 - Math.Pow(M.Clamp(Math.Max(0, spd) / VMAX, 0, 1), 2), 0.25, 1);
                     // пробуксовка заднего колеса: требуемая тяга против предела
                     // сцепления (покрытие + уклон). На глине/снегу/крутяке колесо
                     // крутится быстрее земли, тяга падает — газ надо дозировать
                     // штраф за уклон смягчён (0.55→0.35): на пологом склоне
-                    // гравитация и так ест тягу, двойной штраф ползил байк
-                    double maxTrac = grip * rb.mass * 9.8 * 0.85 * M.Clamp(1 - Math.Max(0, slF) * 0.35, 0.25, 1);
+                    // гравитация и так ест тягу, двойной штраф ползил байк.
+                    // Доля веса на заднем колесе динамическая (C2): под газом
+                    // зад приседает и тянет с большим зацепом, под тормозом
+                    // разгружается — пробуксовка честнее
+                    double maxTrac = grip * rb.mass * 9.8 * M.Clamp(1 - Math.Max(0, slF) * 0.35, 0.25, 1)
+                                   * M.Clamp(0.35 + 1.2 * b.loadR, 0.35, 1.25);
                     b.slip = M.Clamp(tq / maxTrac - 1, 0, 1);
-                    tq *= 1 - 0.35 * b.slip;
-                    rb.AddForce(fwd * (float)tq);
+                    tq *= 1 - 0.25 * b.slip;
+                    // на курге тяга — по горизонту: с fwd.y~0.9 (60°) вертикальная
+                    // составляющая 2000 Н против веса 1470 Н поднимала мопед в воздух
+                    Vector3 driveDir = fwd;
+                    if (b.whAng > 0.05)
+                    {
+                        Vector3 fh = new Vector3(fwd.x, 0, fwd.z);
+                        if (fh.sqrMagnitude > 1e-6f) driveDir = fh.normalized;
+                    }
+                    rb.AddForce(driveDir * (float)tq);
                 }
                 if (brake)
                 {
@@ -179,9 +225,20 @@ namespace Vmx
                         rb.AddForce(bd * (float)(BRK * 1.6));
                     }
                 }
-                // боковое сцепление: гасим скользок вбок (снос по склону остаётся)
+                // боковое сцепление: гасим скользок вбок, но с пределом по
+                // покрытию (MU_LAT): на грязи/снегу/воде предел низкий —
+                // байк валит в повороте (дрифт), на траве/грунте держит как
+                // раньше (потолок выше прежней силы при типичных lat)
                 double lat = Vector3.Dot(rb.velocity, right);
-                rb.AddForce(-right * (float)(lat * rb.mass * LATK));
+                double fLat = lat * rb.mass * LATK;
+                double maxLat = World.MU_LAT[surf] * rb.mass * 9.8 * 1.2;
+                bool overGrip = Math.Abs(fLat) >= maxLat - 1e-6 && Math.Abs(lat) > 0.6;
+                fLat = M.Clamp(fLat, -maxLat, maxLat);
+                rb.AddForce(-right * (float)fLat);
+                // drift для камеры/звука: превышение сцепления, сглаженное
+                b.drift += ((overGrip ? 1 : 0) - b.drift) * Math.Min(1, dt * 5);
+                if (overGrip && !driftWas) Sim.Sfx("drift");
+                driftWas = overGrip;
             }
             // глохнет только на серьёзном уклоне (0.55 = порог портажа бота):
             // на 0.45 бот запинался в STALL-цикл, не включая портаж
@@ -192,23 +249,37 @@ namespace Vmx
                 b.bogT = 0; b.crashT = 0.9; Sim.AddDamage(0.02);
                 Sim.shake = Math.Min(1, Sim.shake + 0.3); Sim.Sfx("crash");
                 Sim.Log("STALL sl=" + slF.ToString("F2"));
+                Debug.Log("HIT stall sl=" + slF.ToString("F2") + " at " + b.x.ToString("F0") + "," + b.z.ToString("F0"));
             }
             // баланс бокового склона: градиент кренит байк в низ ската, Q/E
             // держат; не удержали — падение на бок (мягкое: crashT, чекпоинт жив)
             if (grounded && !prevAir && b.crashT <= 0)
             {
-                b.balance += dt * (Math.Sign(latG) * (Math.Abs(latG) - 0.35) * 0.9 - lean * 1.4);
+                // Настоящая мёртвая зона: слабый склон (|latG|<0.35) баланс НЕ
+                // копил. Было Sign(latG)*(|latG|-0.35)*0.9 — на слабом склоне
+                // множитель (|latG|-0.35) отрицательный, и Sign давал обратный
+                // знак: толчок до +0.29/сек, байк падал на любой волнистой
+                // земле — «врезаюсь в невидимое»: в логе 7/7 HIT tilt при
+                // lat=-0.03..-0.09. На слабых склонах баланс теперь ещё и
+                // стекает к нулю, а копится только на крутом склоне >0.35
+                double push = Math.Sign(latG) * Math.Max(0, Math.Abs(latG) - 0.35) * 0.9;
+                b.balance += dt * (push - lean * 1.4);
+                if (Math.Abs(latG) < 0.35) b.balance *= Math.Max(0, 1 - dt * 1.5);
                 b.balance = M.Clamp(b.balance, -1.4, 1.4);
                 if (Math.Abs(b.balance) > 1)
                 {
                     b.balance = 0; b.crashT = 1.3; Sim.AddDamage(0.06);
                     Sim.shake = Math.Min(1, Sim.shake + 0.5); Sim.Sfx("crash");
                     Sim.Log("TILT lat=" + latG.ToString("F2"));
+                    Debug.Log("HIT tilt lat=" + latG.ToString("F2") + " at " + b.x.ToString("F0") + "," + b.z.ToString("F0"));
                 }
             }
             else b.balance *= Math.Max(0, 1 - dt * 2);
-            // срыв передней на крутом спуске без тормоза: боковой кик + падение
-            if (grounded && !brake && slF < -0.85 && spd > 8) b.washT += dt;
+            // срыв передней на крутом спуске без тормоза: боковой кик + падение.
+            // Порог по загрузке передней (C2): разгруженный перед срывается
+            // раньше (крутяк/вес назад), загруженный — держит
+            double washSl = -(0.85 + (b.loadF - 0.45) * 0.6);
+            if (grounded && !brake && slF < washSl && spd > 8) b.washT += dt;
             else b.washT = Math.Max(0, b.washT - dt * 1.5);
             if (b.washT > 0.7)
             {
@@ -216,6 +287,7 @@ namespace Vmx
                 rb.AddForce(right * (float)(2.5 * rb.mass * (latG >= 0 ? 1 : -1)));
                 Sim.shake = Math.Min(1, Sim.shake + 0.4); Sim.Sfx("crash");
                 Sim.Log("WASHOUT sl=" + slF.ToString("F2"));
+                Debug.Log("HIT washout veh sl=" + slF.ToString("F2") + " at " + b.x.ToString("F0") + "," + b.z.ToString("F0"));
             }
             // ритм камней: бугристость грунта впереди — отклонение от линейного
             // наклона (на ровном склоне dev≈0: первый замер считал наклон и
@@ -231,21 +303,20 @@ namespace Vmx
                 double dev = Math.Abs(h2 - (gh + trend * 2)) * 2
                            + (Math.Abs(h1 - (gh + trend)) + Math.Abs(h3 - (gh + trend * 3))) * 0.7;
                 rough = M.Clamp(dev - 0.5, 0, 2);
+                // C3: ритм камней идёт и в подвеску — часть бугристости
+                // тратится на вертикальную силу (подбрасывание над кочками),
+                // а не только в сопротивление
+                if (rough > 0.01) rb.AddForce(Vector3.up * (float)(rough * rb.mass * 0.6));
+                // микро-хоп убран: подбрасывал байк на бугристом грунте раз в
+                // 1.2 с (hopT) — ощущалось как «спотыкания обо что-то
+                // невидимое»; шероховатость теперь только в сопротивлении
                 b.hopT = Math.Max(0, b.hopT - dt);
-                // микро-хоп пореже и слабее: в воздухе тяги нет, а выбег 1.3·m
-                // сбрасывал скорость — на бугристом грунте средний ход падал
-                // до ~30 км/ч при пиках 50 (жалоба пользователя)
-                if (dev > 1.8 && spd > 6 && spd < 16 && b.hopT <= 0)
-                {
-                    b.hopT = 1.2;
-                    Vector3 vj = rb.velocity; vj.y += 1.1f; rb.velocity = vj;
-                }
             }
             // сопротивление: покрытие, холостой выбег, вода, ритм камней
             double k = drag * Sim.DRAGK + (gas ? 0 : 1.3) + (inWater ? 0.35 : 0) + rough * 0.10;
             Vector3 hv2 = rb.velocity; hv2.y = 0;
             rb.AddForce(-hv2 * (float)(rb.mass * k));
-            if (spd > maxSpd)
+            if (spd > maxSpd && b.whAng < 0.3)   // на курге fwd задран — срез не перенаправляем вверх
             {
                 Vector3 v = rb.velocity;
                 Vector3 latv = v - fwd * (float)spd;
@@ -259,7 +330,11 @@ namespace Vmx
                 // крен/тангаж на земле не накапливаются (без кувырков)
                 Vector3 av = rb.angularVelocity;
                 rb.angularVelocity = up * Vector3.Dot(av, up);
-                double grip0 = M.Clamp(0.35 + Math.Abs(spd) / 2.5, 0, 1);
+                // как в JS-прототипе (voxel-mx.html:1653): grip0 = |spd|/2.5
+                // БЕЗ пола 0.35 — пол заставлял байк крутиться на месте при
+                // нажатом руле («стою, жму поворот и кречусь»). На месте курс
+                // не крутится; заехал — руль работает сразу
+                double grip0 = M.Clamp(Math.Abs(spd) / 2.5, 0, 1);
                 double sign = spd >= 0 ? 1 : -1;
                 double yawRate = steerSm * STEER_Y * grip0 / (1 + Math.Abs(spd) * 0.08) * sign;
                 Quaternion steerQ = Quaternion.Euler(0, (float)(yawRate * dt * 180 / Math.PI), 0);
@@ -273,15 +348,59 @@ namespace Vmx
                 else rb.MoveRotation(steerQ * rb.rotation);
             }
 
-            // ---- прыжок ----
-            if (Sim.pk.jump && grounded && b.crashT <= 0)
+            // ---- курвы и перенос веса (просьба игрока: «в высокий подъем и
+            // даешь много газа — мопед встаёт на заднее колесо; continue давить
+            // газ — опрокинется назад»; ↑/↓ стрелки — вес вперёд/назад).
+            // Баланс моментов вокруг контакта заднего колеса: крутящий момент
+            // газа (растёт с крутизной подъёма и с весом назад, гасится весом
+            // вперёд и тормозом) против гравитации. whAng — реальный тангаж:
+            // применяется поворотом вокруг заднего колеса, переднее колесо
+            // уходит из земли (gF=false), заднее остаётся. На пологом газ
+            // момент меньше гравитации — курга не происходит, только в подъём ----
+            double wIn = Sim.CurWeight();
+            b.wShift += (wIn - b.wShift) * Math.Min(1, dt * 6);
+            double whTorque = 0;
+            if (grounded && gas && b.crashT <= 0)
             {
-                Vector3 v = rb.velocity;
-                v.y = (float)Sim.JUMP_V;
-                rb.velocity = v;
-                b.lastAir = b.runT;
-                Sim.Sfx("jump");
+                double climbN = M.Clamp(slF / 0.6, 0, 1);   // высокий подъем: уклон 0.6 ≈ 31°
+                double wBack = M.Clamp(-b.wShift, 0, 1);
+                double wFore = M.Clamp(b.wShift, 0, 1);
+                whTorque = 0.5 + 1.5 * climbN + 1.0 * wBack - 1.3 * wFore;
             }
+            if (grounded && brake) whTorque -= 0.6;          // тормоз давит морду вниз
+            double whGrav = 1.1 * Math.Cos(b.whAng) + 0.15; // гравитация: 1.25 при 0°, слабеет с ростом
+            b.whVel += (whTorque - whGrav) * 1.8 * dt;
+            b.whVel *= Math.Max(0, 1 - dt * 1.5);
+            b.whAng += b.whVel * dt;
+            if (b.whAng <= 0) { b.whAng = 0; if (b.whVel < 0) b.whVel = 0; }
+            if (b.whAng > 1.4) b.whAng = 1.4;
+            // опрокидывание назад: задрал выше ~60° под газом — мопед валится на спину
+            if (b.whAng > 1.05 && b.crashT <= 0)
+            {
+                b.crashT = 1.5; Sim.AddDamage(0.07);
+                b.whVel = Math.Max(b.whVel, 1.2);   // докручивает назад, газ уже срезан
+                Sim.shake = Math.Min(1, Sim.shake + 0.5); Sim.Sfx("crash");
+                Sim.Log("LOOP wh=" + b.whAng.ToString("F2"));
+                Debug.Log("HIT loop wh=" + b.whAng.ToString("F2") + " at " + b.x.ToString("F0") + "," + b.z.ToString("F0"));
+            }
+            // приложить тангаж вокруг заднего колеса (pivot — заднее колесо)
+            if (grounded && b.whAng > 0.004)
+            {
+                Vector3 ff = rb.transform.forward;
+                Vector3 fFlatW = Vector3.ProjectOnPlane(ff, Vector3.up);
+                if (fFlatW.sqrMagnitude > 1e-6f)
+                {
+                    Vector3 rH = Vector3.Cross(Vector3.up, fFlatW.normalized).normalized;
+                    // отрицательный угол вокруг правого борта = нос вверх
+                    Quaternion q = Quaternion.AngleAxis((float)(-b.whAng * 180 / Math.PI), rH);
+                    Vector3 pivot = rb.position - ff * (float)WBASE;
+                    Vector3 off = rb.position - pivot;
+                    rb.MoveRotation(q * rb.rotation);
+                    rb.position = pivot + q * off;
+                }
+            }
+
+            // ---- прыжок убран по просьбе игрока (space в меню — старт) ----
             Sim.pk.jump = false;
 
             // ---- полёт и приземления ----
@@ -289,6 +408,10 @@ namespace Vmx
             {
                 if (!prevAir) { b.airT = 0; b.airPeak = 0; b.flipRot = 0; b.whipRot = 0; b.lastAir = b.runT; }
                 prevAir = true;
+                // в воздухе курга не растёт: тангаж гаснет (визуал полёта — flipRot)
+                b.whAng *= Math.Max(0, 1 - dt * 2);
+                b.whVel *= Math.Max(0, 1 - dt * 4);
+                b.drift *= Math.Max(0, 1 - dt * 3);
                 b.airT += dt;
                 b.flipRot += lean * 4.6 * dt;
                 b.whipRot -= steerSm * 2.2 * dt;   // тот же знак, что у наземного наклона
@@ -303,6 +426,10 @@ namespace Vmx
                 double impact = Math.Max(0, -lastVy);
                 Sim.TrickLand(b);
                 Sim.Log("FLY peak=" + b.airPeak.ToString("F1") + " airT=" + b.airT.ToString("F1") + " sp=" + spd.ToString("F1"));
+                // C3: лёгкая тряска и на средних приземлениях (от lastVy);
+                // damage и сильный сноп — по-прежнему от 6.5 м/с
+                if (impact > 3.5 && impact <= 6.5)
+                    Sim.shake = Math.Min(1, Sim.shake + (impact - 3.5) * 0.04);
                 if (impact > 6.5)
                 {
                     Sim.AddDamage((impact - 6.5) * 0.022);
@@ -334,15 +461,32 @@ namespace Vmx
         }
 
         // пружина+демпфер вдоль нормали удара; приложена в ЦМ — асимметрия
-        // колёс на склоне не крутит риг в крене (тангаж дают тяга/тормоз)
-        void ApplySusp(RaycastHit hit)
+        // колёс на склоне не крутит риг в крене (тангаж дают тяга/тормоз).
+        // Возвращает нормальную скорость удара (для тряски камеры, C3)
+        double ApplySusp(RaycastHit hit)
         {
-            Vector3 n = hit.normal;
+            // Направление силы — из аналитического билинейного градиента
+            // (World.GradAt), а не hit.normal: меш-коллайдер 2 м гранёный,
+            // и на скорости направление подвески скакало рёбрами граней —
+            // «периодические спотыкания» на бугристом грунте. Луч — только
+            // детект контакта, сила — по гладкой поверхности (визуал тоже
+            // билинея 1 м, физика и картинка совпадают).
+            V2 g = World.GradAt(hit.point.x, hit.point.z);
+            Vector3 n = new Vector3((float)-g.x, 1f, (float)-g.z).normalized;
             double comp = M.Clamp(LREST - hit.distance, 0, TRAVEL);
             Vector3 vp = rb.GetPointVelocity(hit.point);
             double vn = Vector3.Dot(vp, n);
-            double f = M.Clamp(KS * comp - CS * vn, 0, FMAX);
+            double f = KS * comp - CS * vn;
+            // C3: отбойник — последние 20% хода жёсткость растёт квадратично,
+            // подвеска пробивается туго вместо провала сквозь меш
+            if (comp > TRAVEL * 0.8)
+            {
+                double x = (comp - TRAVEL * 0.8) / (TRAVEL * 0.2);
+                f += 24000 * x * x;
+            }
+            f = M.Clamp(f, 0, FMAX * 1.6);
             rb.AddForce(n * (float)f);
+            return vn;
         }
 
         // портаж: пешком рядом с байком — rb кинематический
@@ -361,7 +505,8 @@ namespace Vmx
             rb.rotation = Quaternion.Euler(0, (float)(b.yaw * 180 / Math.PI), 0);
             b.x = nx; b.z = nz;
             b.speed = 0; b.slip = 0; b.wheelie = 0; b.airT = 0; b.stuckT = 0; b.vy = 0; b.air = false;
-            b.balance = 0; b.bogT = 0; b.washT = 0;
+            b.balance = 0; b.bogT = 0; b.washT = 0; b.whAng = 0; b.whVel = 0; b.wShift = 0;
+            b.drift = 0; b.suspV = 0; b.prevSpd = 0; b.aLong = 0; b.loadF = 0.45; b.loadR = 0.55;
             b.prevGh = World.HAt(nx, nz); b.groundY = b.prevGh; b.yOff = 0;
             V2 gW = World.GradAt(nx, nz);
             b.slopeFwd = gW.x * wfx + gW.z * wfz;
@@ -398,9 +543,15 @@ namespace Vmx
             if (dyaw > Math.PI) dyaw -= 2 * Math.PI;
             if (dyaw < -Math.PI) dyaw += 2 * Math.PI;
             prevYaw = b.yaw;
+            // Наклон ПРОПОРЦИОНАЛЕН скорости (просьба игрока): чем выше скорость,
+            // тем выше наклон; на низкой — минимальный. spdF: 0.1 на месте,
+            // 1.0 от 12 м/с. Коэффициент 0.7 и потолок ±0.6 — убавка по просьбе
+            // игрока («сильно наклоняется»): было 1.25 и ±0.85 → до 41° крена,
+            // стало до ~29°, на скорости ~7 м/с вдвое меньше прежнего
+            double spdF = M.Clamp(Math.Abs(b.speed) / 12.0, 0.1, 1.0);
             double leanT = b.crashT > 0 ? 0
-                : -Math.Atan(Math.Abs(b.speed) * (dyaw / dt) / 9.8) * 1.25 - Sim.CurLean() * 0.35;
-            b.leanVis += (M.Clamp(leanT, -0.85, 0.85) - b.leanVis) * Math.Min(1, dt * 7);
+                : (-Math.Atan(Math.Abs(b.speed) * (dyaw / dt) / 9.8) * 0.7 - Sim.CurLean() * 0.35) * spdF;
+            b.leanVis += (M.Clamp(leanT, -0.6, 0.6) - b.leanVis) * Math.Min(1, dt * 7);
             double pitch = Math.Asin(M.Clamp(fwd.y, -1, 1));
             b.wheelie += (M.Clamp(pitch / 0.6, 0, 0.42) - b.wheelie) * Math.Min(1, dt * 6);
             double sfT = (Sim.CurBrake() ? 1 : 0) * Math.Min(1, Math.Abs(b.speed) / 13) * 0.13;

@@ -21,6 +21,10 @@ namespace Vmx
             // мировая траектория бота не изменилась.
             Bike bike = Sim.bike;
             BotKeys bk = Sim.bk;
+            // компенсация курги: на подъёме момент газа (0.5+1.5·крутизна) бьёт
+            // гравитацию и мопед регулярно валится назад (цикл LOOP). Бот кургу
+            // не делает — вес вперёд, пока даёт газ
+            bk.wshift = (bk.gas && bike.slopeFwd > 0.25) ? 1 : 0;
             if (Sim.taskIdx >= Sim.TASKS.Count) { bk.gas = false; bk.brake = false; return; }
             PtH tgt = Sim.TASKS[Sim.taskIdx].tgt();
             // кершер: бот на той стороне и давно без прыжка — назад на разгон
@@ -65,11 +69,11 @@ namespace Vmx
                 double c1 = Math.Sqrt(b1x * b1x + b1z * b1z) + Math.Sqrt(t1x * t1x + t1z * t1z);
                 travDir = c1 <= c0 ? 1 : -1;
             }
-            // отладка застревания: состояние бота раз в секунду
+            // отладка застревания: состояние бота раз в секунду, только с botlog
             if (BotDbgT <= 0)
             {
                 BotDbgT = 1.0;
-                UnityEngine.Debug.Log("VMX BOT onTrack=" + onTrack + " sp=" + bike.speed.ToString("F1") +
+                if (Sim.BotLog) UnityEngine.Debug.Log("VMX BOT onTrack=" + onTrack + " sp=" + bike.speed.ToString("F1") +
                     " slF=" + bike.slopeFwd.ToString("F2") + " ti=" + tf.ti + " d=" + tf.d.ToString("F1") +
                     " pos=" + bike.x.ToString("F0") + "," + bike.z.ToString("F0") +
                     " tDir=" + travDir + " t=" + tf.t.ToString("F0") +
