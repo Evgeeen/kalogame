@@ -385,10 +385,17 @@ namespace Vmx
             CheckPickups();
             // ft=1 в hash — покадровая телеметрия (диагностика)
             if (VmxGame.FTrace)
+            {
+                VmxVehicle vv = VmxVehicle.Inst;
                 UnityEngine.Debug.Log("FT sp=" + b.speed.ToString("F2") + " slF=" + b.slopeFwd.ToString("F2") +
                     " gas=" + (CurGas() ? 1 : 0) + " brk=" + (CurBrake() ? 1 : 0) +
                     " air=" + (b.air ? 1 : 0) + " cT=" + b.crashT.ToString("F2") +
-                    " x=" + b.x.ToString("F1") + " z=" + b.z.ToString("F1"));
+                    " x=" + b.x.ToString("F1") + " z=" + b.z.ToString("F1") +
+                    (vv != null ? " rpm=" + vv.dbgRpm.ToString("F0") + " g=" + vv.dbgGear +
+                        " slip=" + vv.dbgSlip.ToString("F2") +
+                        " trF=" + vv.dbgTravelF.ToString("F2") + " trR=" + vv.dbgTravelR.ToString("F2")
+                        : ""));
+            }
         }
 
         public static void TrickLand(Bike b)

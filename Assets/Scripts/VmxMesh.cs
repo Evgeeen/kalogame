@@ -182,12 +182,15 @@ namespace Vmx
 
         public static GameObject BuildWater()
         {
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Plane);
-            go.name = "water";
+            GameObject go = new GameObject("water");
             // слой 30 «water»: камера отражения её не рендерит (иначе вода
             // отразилась бы сама в себе); основная камера видит все слои
             go.layer = 30;
-            go.transform.localScale = new Vector3(2600 / 10, 1, 2600 / 10);
+            // Б3: вода — генерируемая сетка 192² (квад 13.5 м). Зыбь и пена
+            // считаются на пиксель в Vmx/Water (волны 7 м короче шага сетки —
+            // вершинное смещение дробило воду на плоские треугольники)
+            go.AddComponent<MeshFilter>().sharedMesh = BuildWaterMesh();
+            go.AddComponent<MeshRenderer>();
             go.transform.position = new Vector3(0, (float)World.SEA, 0);
             // «реалистичнее»: прозрачная вода с френелем/бликом/пеной у
             // берега (Vmx/Water, Resources). Lite-пресет и отсутствие
@@ -216,8 +219,37 @@ namespace Vmx
                 m.SetColor("_BaseColor", new Color(0.10f, 0.27f, 0.40f, 1f));
             }
             go.GetComponent<Renderer>().sharedMaterial = m;
-            UnityEngine.Object.Destroy(go.GetComponent<Collider>());
             return go;
+        }
+
+        // сетка воды Б3: 192×192 квадов по 13.5 м (2600 м по стороне),
+        // вершины в локальных координатах вокруг нуля — GameObject стоит
+        // на y=SEA. Нормали считает шейдер (аналитически по волнам), меш
+        // всегда плоский
+        static Mesh BuildWaterMesh()
+        {
+            const int n = 192;
+            double half = 1300.0, step = 2 * half / n;
+            int nv = (n + 1) * (n + 1);
+            Vector3[] vs = new Vector3[nv];
+            for (int j = 0; j <= n; j++)
+                for (int i = 0; i <= n; i++)
+                    vs[j * (n + 1) + i] =
+                        new Vector3((float)(-half + i * step), 0f, (float)(-half + j * step));
+            int[] tris = new int[n * n * 6];
+            int t = 0;
+            for (int j = 0; j < n; j++)
+                for (int i = 0; i < n; i++)
+                {
+                    int a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+                    tris[t++] = a; tris[t++] = c; tris[t++] = b;
+                    tris[t++] = b; tris[t++] = c; tris[t++] = d;
+                }
+            Mesh m = new Mesh { name = "water" };
+            m.vertices = vs;
+            m.triangles = tris;
+            m.RecalculateBounds();
+            return m;
         }
 
         // Карта высот для пены воды: World.HG → RFloat 1025². Пиксель (ix,iz)

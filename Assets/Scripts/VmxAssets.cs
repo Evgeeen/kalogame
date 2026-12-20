@@ -24,6 +24,13 @@ namespace Vmx
     {
         static Dictionary<string, KenneyModel> cache = new Dictionary<string, KenneyModel>();
 
+        // T1: контактные AO-пятна земли — Place запоминает точку постановки
+        // пропса и радиус (x, z, r); BuildGround затемняет там вершинные цвета
+        // террейна (пропс без теневого пятна под основанием выглядит
+        // «приклеенным»).
+        // Очистка — в начале FillProps (мир перестраивается целиком)
+        public static readonly List<double[]> ao = new List<double[]>();
+
         // в netstandard2.1 нет TryParse(string, IFormatProvider, out T):
         // числа OBJ/MTL парсим через double.Parse с инвариантной культурой
         static bool TryNum(string s, out double v)
@@ -169,6 +176,29 @@ namespace Vmx
         // белый: снежные шапки на елях выше линии снега
         public static void Place(MB mb, KenneyModel m, double x, double z, double gy, double h, double yaw, double snowY, double snowAmt, double tint = 0)
         {
+            if (!AoAdd(m, x, z, h)) return;
+            PlaceGeom(mb, m, x, z, gy, h, yaw, snowY, snowAmt, tint);
+        }
+
+        // AO-пятно земли под пропсом (T1) — радиус ~0.8 × половины размера
+        // пропса (макс. полуось модели в мире); затемнение вершин террейна
+        // делает BuildGround по списку ao. False — модель не ставится
+        // (не загрузилась или пустая). Отдельно от геометрии: FillProps
+        // пишет геометрию по тайлам параллельно, а список AO — потом, в
+        // исходном порядке скана
+        public static bool AoAdd(KenneyModel m, double x, double z, double h)
+        {
+            if (m == null || !m.ok || m.v.Count == 0) return false;
+            double halfSize = Math.Max(h * 0.5, m.rad * h);   // половина габарита
+            ao.Add(new double[] { x, z, M.Clamp(0.8 * halfSize, 0.3, 4.0) });
+            return true;
+        }
+
+        // только геометрия в меш: потокобезопасно, пока кэш моделей не
+        // меняется (FillProps предзагружает все модели до параллельной
+        // выдачи), а mb принадлежит одному тайлу
+        public static void PlaceGeom(MB mb, KenneyModel m, double x, double z, double gy, double h, double yaw, double snowY, double snowAmt, double tint = 0)
+        {
             if (m == null || !m.ok || m.v.Count == 0) return;
             double cy = Math.Cos(yaw), sy = Math.Sin(yaw);
             // tint — индивидуальный jitter яркости экземпляра: лес из одинаковых
@@ -178,12 +208,22 @@ namespace Vmx
             {
                 Vector3 a = m.v[i], b = m.v[i + 1], c2 = m.v[i + 2];
                 Color ca = m.c[i] * tn, cb = m.c[i + 1] * tn, cc = m.c[i + 2] * tn;
+                // контактное затемнение: вершины ниже 0.6 м над основанием
+                // темнее (y-gy = a.y*h) — пропсы перестают быть «приклеенными»
+                ca *= 0.78f + 0.22f * (float)M.Clamp(a.y * h / 0.6, 0, 1);
+                cb *= 0.78f + 0.22f * (float)M.Clamp(b.y * h / 0.6, 0, 1);
+                cc *= 0.78f + 0.22f * (float)M.Clamp(c2.y * h / 0.6, 0, 1);
                 if (snowY >= 0)
                 {
                     if (a.y > snowY) ca = Color.Lerp(ca, Color.white, (float)(snowAmt * M.Clamp((a.y - snowY) / 0.25, 0, 1)));
                     if (b.y > snowY) cb = Color.Lerp(cb, Color.white, (float)(snowAmt * M.Clamp((b.y - snowY) / 0.25, 0, 1)));
                     if (c2.y > snowY) cc = Color.Lerp(cc, Color.white, (float)(snowAmt * M.Clamp((c2.y - snowY) / 0.25, 0, 1)));
                 }
+                // альфа вершины — НЕ трогать: Color*float масштабирует и альфу, а
+                // шейдер по ней отличает пропс (a·255 >= 250) от террейна; затемнённый
+                // низ ствола/кустика с альфой < 250 красился как грунт под ним —
+                // текстура земли и макро-пятна на пропсе, жёсткий шов (ревью 20.12)
+                ca.a = m.c[i].a;
                 MeshUtil.TriPush(mb, XF(a, x, z, gy, h, cy, sy), XF(b, x, z, gy, h, cy, sy), XF(c2, x, z, gy, h, cy, sy), ca);
             }
         }

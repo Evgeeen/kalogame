@@ -84,7 +84,10 @@ Shader "Vmx/Sky"
                 // облаков, маска над горизонтом; тень облаков холоднее
                 if (d.y > 0.04)
                 {
-                    float2 cu = d.xz / max(d.y, 0.10) * 0.35 + float2(3.1, 7.7);
+                    // облака плывут: сдвиг UV по времени (иначе небо живёт
+                    // только рябью воды)
+                    float2 cu = d.xz / max(d.y, 0.10) * 0.35 + float2(3.1, 7.7)
+                                + _Time.y * float2(0.008, 0.004);
                     float cl = fbm(cu);
                     float cm = smoothstep(0.52, 0.72, cl) * smoothstep(0.04, 0.22, d.y);
                     float sh = smoothstep(0.60, 0.78, cl);

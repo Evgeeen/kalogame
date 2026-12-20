@@ -12,6 +12,16 @@ namespace Vmx
         public static int ClampI(int v, int a, int b) { return v < a ? a : (v > b ? b : v); }
         public static double Lerp(double a, double b, double t) { return a + (b - a) * t; }
         public static double Sstep(double t) { t = Clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+
+        // Parallel.For в Unity WebGL (однопоточный IL2CPP) на буте висел:
+        // на WebGL тело выполняется обычным циклом, на десктопе — как раньше
+        public static void PFor(int lo, int hi, Action<int> body)
+        {
+            if (UnityEngine.Application.platform == UnityEngine.RuntimePlatform.WebGLPlayer)
+                for (int i = lo; i < hi; i++) body(i);
+            else
+                System.Threading.Tasks.Parallel.For(lo, hi, body);
+        }
         public static double AngDiff(double a, double b)
         {
             double d = (a - b) % (2 * Math.PI);

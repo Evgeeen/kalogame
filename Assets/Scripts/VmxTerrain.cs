@@ -19,16 +19,113 @@ namespace Vmx
         // chunkMat с keyword VmxWind — создаётся в VmxGame.BootWorld после
         // настройки текстур; null (lite) — всё рисуется обычным материалом
         public static Material WindMat;
+        // П0-1 (скрин 19.12): класс поверхности больше НЕ рисуется вершинами
+        // через альфу — на границах треугольников альфа интерполировалась,
+        // floor() квантовал её в полосы промежуточных классов (лесенка) и
+        // шейдер гасил полосы в luminance (кремовая обводка). Теперь маска
+        // запечена в текстуру по мировым XZ и читается во фрагменте:
+        // SplatTex RGB8 — cls0 / вес cls0 / cls1 (вес — гистограмма 24
+        // джиттер-выборок SurfFromH, smoothstep кромки = шумовой джиттер),
+        // ClsTex 8×1 — альбедо классов для смешивания. Швы тайлов исчезают
+        // сами: маска мировая, а не вершинная
+        public static Texture2D SplatTex;
+        public static Texture2D ClsTex;
         public static GameObject Build(Transform root, Material mat, PropHash props, out int propCount)
         {
             // замер фаз построения (мс от входа в Build): BOOT-T в VmxGame
             // даёт только сумму, а чинить старт надо по частям
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (!VmxQuality.Fast) BakeMasks();
             propCount = FillProps(root, mat, props);
             Debug.Log("BOOT-T props " + sw.ElapsedMilliseconds);
             GameObject go = BuildGround(root, mat);
             Debug.Log("BOOT-T groundMesh " + sw.ElapsedMilliseconds);
             return go;
+        }
+
+        // Сплэт-маска классов: 1024² по мировым XZ (2 м/px). На пиксель —
+        // 24 выборки SurfFromH по спирали золотого угла с радиусом 0.35-0.8 м,
+        // умноженным на hash: кромка получает шумовой джиттер, а гистограмма
+        // через smoothstep даёт плавный переход 0→1 на ~1.5 м. 1024² достаточно:
+        // кромка класса шумит на метрах, субпиксельная точность не нужна
+        public static void BakeMasks()
+        {
+            if (SplatTex != null) return;   // материал уже получил маски
+            var swb = System.Diagnostics.Stopwatch.StartNew();
+            const int S = 1024;
+            Texture2D splat = new Texture2D(S, S, TextureFormat.RGB24, false);
+            Texture2D clsTex = new Texture2D(8, 1, TextureFormat.RGB24, false);
+            clsTex.wrapMode = TextureWrapMode.Clamp;
+            Color32[] cp = new Color32[8];
+            for (int c = 0; c < 7; c++)
+                cp[c] = new Color32((byte)(World.COL[c][0] * 255), (byte)(World.COL[c][1] * 255),
+                                    (byte)(World.COL[c][2] * 255), 255);
+            cp[7] = new Color32(255, 255, 255, 255);   // пропсы/вода: без класса
+            clsTex.SetPixels32(cp);
+            clsTex.Apply();
+            Color32[] px = new Color32[S * S];
+            double cell = World.WORLD / S;
+            // Два прохода (был один с 24 выборками на пиксель — 4.4–9.9 с
+            // старта): сначала класс в центре каждого пикселя (1 выборка),
+            // затем полный расчёт — только пикселям на границе классов
+            // (сосед по 4-связности другого класса). Внутри однородного
+            // участка большинство и так равно классу центра, вес 1, второй
+            // класс 0 — байт-в-байт тот же результат; шейдер в основном пути
+            // читает только канал класса (вес и второй класс — debug-вид
+            // mview=1). Выборок меньше на порядок
+            byte[] cc0 = new byte[S * S];
+            M.PFor(0, S, iz =>
+            {
+                for (int ix = 0; ix < S; ix++)
+                {
+                    double x = (ix + 0.5) * cell - World.HALF;
+                    double z = (iz + 0.5) * cell - World.HALF;
+                    V2 g = World.GradAt(x, z);
+                    double sl = Math.Sqrt(g.x * g.x + g.z * g.z);
+                    cc0[iz * S + ix] = (byte)World.SurfFromH(x, z, World.HAt(x, z), sl);
+                }
+            });
+            Debug.Log("BOOT-T splatC " + swb.ElapsedMilliseconds);
+            M.PFor(0, S, iz =>
+            {
+                for (int ix = 0; ix < S; ix++)
+                {
+                    int k0 = iz * S + ix;
+                    int cMid = cc0[k0];
+                    bool edge = (ix > 0 && cc0[k0 - 1] != cMid) || (ix < S - 1 && cc0[k0 + 1] != cMid)
+                             || (iz > 0 && cc0[k0 - S] != cMid) || (iz < S - 1 && cc0[k0 + S] != cMid);
+                    if (!edge) { px[k0] = new Color32((byte)cMid, 255, 0, 255); continue; }
+                    double x = (ix + 0.5) * cell - World.HALF;
+                    double z = (iz + 0.5) * cell - World.HALF;
+                    V2 g = World.GradAt(x, z);
+                    double sl = Math.Sqrt(g.x * g.x + g.z * g.z);
+                    int[] cnt = new int[7];
+                    double jr = 0.6 + 0.8 * M.Hash2(ix * 5 + 3, iz * 7 + 11);
+                    for (int k = 0; k < 24; k++)
+                    {
+                        double a = k * 2.399963;                 // золотой угол
+                        double r = (0.35 + 0.45 * ((k * 7) % 5) / 4.0) * jr;
+                        double sx = x + Math.Cos(a) * r, sz = z + Math.Sin(a) * r;
+                        cnt[World.SurfFromH(sx, sz, World.HAt(sx, sz) + (M.Hash2(ix * 7 + 13, iz * 11 + 29) - 0.5) * 1.2, sl)]++;
+                    }
+                    int c0 = 0, c1 = 0;
+                    for (int c = 1; c < 7; c++) if (cnt[c] > cnt[c0]) c0 = c;
+                    for (int c = 0; c < 7; c++) if (c != c0 && cnt[c] > cnt[c1]) c1 = c;
+                    double w = M.Sstep((cnt[c0] / 24.0 - 0.2) / 0.6);
+                    px[k0] = new Color32((byte)c0, (byte)(w * 255), (byte)c1, 255);
+                }
+            });
+            splat.SetPixels32(px);
+            splat.Apply();
+            splat.wrapMode = TextureWrapMode.Clamp;
+            // фильтр POINT обязателен: в каналах — ID классов (0-7), билинейка
+            // усредняла соседние ID (0 и 4 → 128) и floor() давал мусорный
+            // класс, _ClsTex по Clamp на краю возвращал белый → бледный
+            // зигзаг-ореол по всем кромкам (скрин 19.12 13:13)
+            splat.filterMode = FilterMode.Point;
+            SplatTex = splat;
+            ClsTex = clsTex;
+            Debug.Log("BOOT-T splat " + swb.ElapsedMilliseconds + " ms " + S + "x" + S);
         }
 
         // Земля — один статический меш из World.HG: сетка 1025² (ячейка 2 м),
@@ -40,6 +137,14 @@ namespace Vmx
         // террейна-движка, которых Shader.Find здесь не видит.
         static GameObject BuildGround(Transform root, Material mat)
         {
+            // fast (hash): физика без картинки — визуальный террейн/тайлы не
+            // строятся вовсе (коллайдер строится отдельно, BuildGroundCollider).
+            // Экономия ~7 с старта и всего GPU-террейна
+            if (VmxQuality.Fast)
+            {
+                Debug.Log("VMX FAST: ground visual skipped");
+                return new GameObject("ground fast");
+            }
             // точечные таймеры фаз: Parallel.For не дал ожидаемого ускорения —
             // надо увидеть, какая именно часть съедает секунды
             var swg = System.Diagnostics.Stopwatch.StartNew();
@@ -57,7 +162,7 @@ namespace Vmx
             float[] fh = new float[m * m];
             // строки независимы — Parallel.For (те же числа на ядрах; на WebGL
             // IL2CPP однопоточный, там просто последовательно)
-            System.Threading.Tasks.Parallel.For(0, m, iz =>
+            M.PFor(0, m, iz =>
             {
                 for (int ix = 0; ix < m; ix++)
                     fh[iz * m + ix] = World.HAt(ix * cf - World.HALF, iz * cf - World.HALF);
@@ -67,7 +172,7 @@ namespace Vmx
             Color32[] cs = new Color32[m * m];
             // вершинный цикл (18 выборок HAt на вершину — самая жирная часть
             // террейна) строчно независим: Parallel.For
-            System.Threading.Tasks.Parallel.For(0, m, iz =>
+            M.PFor(0, m, iz =>
             {
                 for (int ix = 0; ix < m; ix++)
                 {
@@ -126,8 +231,12 @@ namespace Vmx
                         occ += o;
                     }
                     b *= 1 - 0.45 * M.Clamp(occ / 1.2, 0, 1);
-                    // альфа = класс поверхности (cls*36+18): шейдер по ней
-                    // рисует крапинку камня, рябь дюн/воды и искры снега
+                    // Канон лоу-поли: rgb = альбедо класса × множители
+                    // (яркость/AO/склон/колеи), GPU интерполирует цвет по
+                    // треугольникам — границы классов плавные сами по себе,
+                    // без floor() по альфе и без сплэт-ремикса (источник
+                    // прожилок/лесенок 19.12). Альфа = класс (cls*36+18):
+                    // по ней отличаем пропсы (a>=250) и debug-вьюхи
                     cs[k] = new Color32(
                         (byte)Math.Min(255, c[0] * b * 255),
                         (byte)Math.Min(255, c[1] * b * 255),
@@ -136,19 +245,54 @@ namespace Vmx
                 }
             });
             Debug.Log("BOOT-T verts " + swg.ElapsedMilliseconds);
+            // T1: контактное затемнение земли под пропсами. FillProps отработал
+            // раньше и собрал в Kenney.ao точки постановки; здесь темним вершинные
+            // цвета вокруг них: 0.62 в центре пятна, плавно (smoothstep) к 1.0
+            // на краю. Альфа (класс поверхности) не тронута — по ней шейдер.
+            // Критика 19.12: 0.80 под пропсами не читался («контактного AO
+            // почти нет») — 0.62 даёт заметное пятно контакта на песке
+            Vector3[] aoP = new Vector3[Kenney.ao.Count];
+            for (int a = 0; a < Kenney.ao.Count; a++)
+                aoP[a] = new Vector3((float)Kenney.ao[a][0], 0, (float)Kenney.ao[a][1]);
+            float[] aoR = new float[Kenney.ao.Count];
+            for (int a = 0; a < Kenney.ao.Count; a++)
+                aoR[a] = (float)Kenney.ao[a][2];
+            for (int a = 0; a < aoP.Length; a++)
+            {
+                double ar = aoR[a], ax = aoP[a].x, az = aoP[a].z;
+                int i0 = M.ClampI((int)Math.Floor((ax - ar + World.HALF) / cf), 0, m - 1);
+                int i1 = M.ClampI((int)Math.Ceiling((ax + ar + World.HALF) / cf), 0, m - 1);
+                int j0 = M.ClampI((int)Math.Floor((az - ar + World.HALF) / cf), 0, m - 1);
+                int j1 = M.ClampI((int)Math.Ceiling((az + ar + World.HALF) / cf), 0, m - 1);
+                for (int iz = j0; iz <= j1; iz++)
+                    for (int ix = i0; ix <= i1; ix++)
+                    {
+                        double vx = ix * cf - World.HALF, vz = iz * cf - World.HALF;
+                        double dx = vx - ax, dz = vz - az;
+                        double d = Math.Sqrt(dx * dx + dz * dz);
+                        if (d >= ar) continue;
+                        double t = d / ar;
+                        double f = 0.62 + 0.38 * (t * t * (3 - 2 * t));   // smoothstep 0.62→1.0
+                        int k = iz * m + ix;
+                        Color32 c32 = cs[k];
+                        cs[k] = new Color32((byte)(c32.r * f), (byte)(c32.g * f), (byte)(c32.b * f), c32.a);
+                    }
+            }
+            Debug.Log("BOOT-T propAO " + swg.ElapsedMilliseconds);
             // нормали — градиент высот, общие для соседних тайлов: у тайлов
             // крайние вершины продублированы, и RecalculateNormals по тайлу
             // дал бы шов освещения на каждой границе
             Vector3[] ns = new Vector3[m * m];
-            for (int iz = 0; iz < m; iz++)
+            M.PFor(0, m, iz =>
+            {
                 for (int ix = 0; ix < m; ix++)
                 {
                     int k = iz * m + ix;
                     double gx = (fh[k + (ix < m - 1 ? 1 : 0)] - fh[k - (ix > 0 ? 1 : 0)]) / ((ix > 0 && ix < m - 1 ? 2 : 1) * cf);
                     double gz = (fh[k + (iz < m - 1 ? m : 0)] - fh[k - (iz > 0 ? m : 0)]) / ((iz > 0 && iz < m - 1 ? 2 : 1) * cf);
-                    Vector3 nn = new Vector3((float)-gx, 1f, (float)-gz).normalized;
-                    ns[k] = nn;
+                    ns[k] = new Vector3((float)-gx, 1f, (float)-gz).normalized;
                 }
+            });
             Debug.Log("BOOT-T norms " + swg.ElapsedMilliseconds);
             // Земля — сетка тайлов TN×TN (128 м) вместо одного меша на весь
             // остров: один меш всегда целиком в кадре и в теневом проходе
@@ -206,46 +350,133 @@ namespace Vmx
         {
             // где секунды коллайдера: меш или BVH MeshCollider — меряем
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            int n = World.N, st = 1, m = (n - 1) / st + 1;
-            float[] HG = World.HG;
-            Vector3[] vs = new Vector3[m * m];
-            for (int iz = 0; iz < m; iz++)
-                for (int ix = 0; ix < m; ix++)
+            // Коллайдер по ТОЙ ЖЕ билинейной поверхности 1 м, что и визуал
+            // (HAt). Раньше — гранёный меш 2 м по вершинам HG: на пересечённой
+            // земле гребни граней стояли до ~0.8 м выше гладкой поверхности,
+            // подвеска (мера по HAt) их не видела, а капсула садилась на грань
+            // — байк шёл в 0.8 м над видимой землёй («в воздухе», телеметрия
+            // yOff=0.8 в 71% кадров, fast-прогон 19.12). Общая поверхность —
+            // один источник правды для формы.
+            // Меш режется на куски CH ячеек (256 м, 131 тыс. треугольников).
+            // Один меш на всю карту (8.4 млн треугольников) — выше порога
+            // PhysX 2 097 152 для «Fast Midphase», и движок терял в нём целые
+            // области: предупреждение Unity в Player.log («Source mesh has over
+            // 2,097,152 triangles ... collisions ... not be detected»), лучи
+            // подвески из 1.3 м над землёй падали мимо, капсула шла сквозь
+            // грунт — провалы у (−53,511) в смоуках 178–181, страховка
+            // срабатывала по 16–68 раз. Куски под порогом; заодно брод-фаза
+            // отбирает для луча/свипа 1–4 куска вместо обхода BVH на весь мир.
+            // Вершины и индексы кусков — параллельно; сам MeshCollider и его
+            // BVH — на главном потоке (фоновое запекание пробовали в 179:
+            // готовило в 2–3 раза дольше — откатено)
+            int n = World.N;
+            double cf = World.CELL * 0.5;
+            int m = 2 * n - 1;
+            const int CH = 256;
+            int nc = (m - 1 + CH - 1) / CH;
+            Vector3[][] cvs = new Vector3[nc * nc][];
+            int[][] ctris = new int[nc * nc][];
+            M.PFor(0, nc * nc, ci =>
+            {
+                int cx = ci % nc, cz = ci / nc;
+                int ix0 = cx * CH, iz0 = cz * CH;
+                int nx = System.Math.Min(CH, m - 1 - ix0) + 1, nz = System.Math.Min(CH, m - 1 - iz0) + 1;
+                Vector3[] vs = new Vector3[nx * nz];
+                for (int jz = 0; jz < nz; jz++)
                 {
-                    int k = (iz * st) * n + (ix * st);
-                    vs[iz * m + ix] = new Vector3(
-                        (float)(ix * st * World.CELL - World.HALF),
-                        HG[k],
-                        (float)(iz * st * World.CELL - World.HALF));
+                    double z = (iz0 + jz) * cf - World.HALF;
+                    for (int jx = 0; jx < nx; jx++)
+                    {
+                        double x = (ix0 + jx) * cf - World.HALF;
+                        vs[jz * nx + jx] = new Vector3((float)x, (float)World.HAt(x, z), (float)z);
+                    }
                 }
-            int[] tris = new int[(m - 1) * (m - 1) * 6];
-            int w = 0;
-            for (int iz = 0; iz < m - 1; iz++)
-                for (int ix = 0; ix < m - 1; ix++)
-                {
-                    int v00 = iz * m + ix, v10 = iz * m + ix + 1, v01 = (iz + 1) * m + ix, v11 = (iz + 1) * m + ix + 1;
-                    tris[w++] = v00; tris[w++] = v11; tris[w++] = v10;
-                    tris[w++] = v00; tris[w++] = v01; tris[w++] = v11;
-                }
-            Mesh mesh = new Mesh();
-            mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            mesh.vertices = vs;
-            mesh.triangles = tris;
-            mesh.RecalculateNormals();
-            mesh.RecalculateBounds();
+                int[] tris = new int[(nx - 1) * (nz - 1) * 6];
+                int w = 0;
+                for (int jz = 0; jz < nz - 1; jz++)
+                    for (int jx = 0; jx < nx - 1; jx++)
+                    {
+                        int v00 = jz * nx + jx, v10 = v00 + 1, v01 = (jz + 1) * nx + jx, v11 = v01 + 1;
+                        tris[w++] = v00; tris[w++] = v11; tris[w++] = v10;
+                        tris[w++] = v00; tris[w++] = v01; tris[w++] = v11;
+                    }
+                cvs[ci] = vs; ctris[ci] = tris;
+            });
             Debug.Log("BOOT-T collMesh " + sw.ElapsedMilliseconds);
-            GameObject go = new GameObject("ground collider");
-            go.transform.SetParent(root, false);
-            go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            MeshCollider mc = go.AddComponent<MeshCollider>();
-            mc.sharedMesh = mesh;
-            Debug.Log("BOOT-T collBVH " + sw.ElapsedMilliseconds);
-            mc.sharedMaterial = new PhysicsMaterial
+            PhysicsMaterial mat = new PhysicsMaterial
             {
                 dynamicFriction = 1.1f,
                 staticFriction = 1.3f,
                 frictionCombine = PhysicsMaterialCombine.Maximum
             };
+            GameObject go = new GameObject("ground colliders");
+            go.transform.SetParent(root, false);
+            for (int ci = 0; ci < nc * nc; ci++)
+            {
+                Mesh mesh = new Mesh();
+                mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                mesh.vertices = cvs[ci];
+                mesh.triangles = ctris[ci];
+                mesh.RecalculateBounds();
+                GameObject cg = new GameObject("ground collider " + (ci % nc) + "," + (ci / nc));
+                cg.transform.SetParent(go.transform, false);
+                cg.AddComponent<MeshFilter>().sharedMesh = mesh;
+                MeshCollider mc = cg.AddComponent<MeshCollider>();
+                mc.sharedMesh = mesh;
+                mc.sharedMaterial = mat;
+            }
+            Debug.Log("BOOT-T collBVH " + sw.ElapsedMilliseconds + " chunks=" + nc * nc);
+            // Аудит коллайдера (hash audit, только разработка): лучи вниз по
+            // сетке 10 м по всей карте — промахи (дыры меша) и отклонение хита
+            // от HAt; плюс карта 1 м вокруг px,pz (по умолчанию −53,511 — склон,
+            // где смоуки 178–181 теряли лучи подвески)
+            if (VmxGame.Audit)
+            {
+                var swa = System.Diagnostics.Stopwatch.StartNew();
+                int mask = ~(1 << 31);
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                int tot = 0, miss = 0, big = 0; double maxAbs = 0;
+                for (double z = -World.HALF + 5; z < World.HALF; z += 10)
+                    for (double x = -World.HALF + 5; x < World.HALF; x += 10)
+                    {
+                        double h = World.HAt(x, z); tot++;
+                        RaycastHit q;
+                        if (!Physics.Raycast(new Vector3((float)x, (float)(h + 8), (float)z), Vector3.down, out q, 16f, mask, QueryTriggerInteraction.Ignore))
+                        {
+                            miss++;
+                            if (miss <= 40) sb.Append("\nAUDIT miss x=").Append(x).Append(" z=").Append(z).Append(" h=").Append(h);
+                            continue;
+                        }
+                        double dev = q.point.y - h;
+                        if (System.Math.Abs(dev) > System.Math.Abs(maxAbs)) maxAbs = dev;
+                        if (System.Math.Abs(dev) > 0.5 && big < 40)
+                        {
+                            big++;
+                            sb.Append("\nAUDIT dev ").Append(dev.ToString("F2")).Append(" x=").Append(x).Append(" z=").Append(z).Append(" ").Append(q.collider.name);
+                        }
+                    }
+                Debug.Log("AUDIT grid10 n=" + tot + " miss=" + miss + " dev>0.5=" + big + " maxDev=" + maxAbs.ToString("F2") +
+                          " ms=" + swa.ElapsedMilliseconds + sb);
+                System.Text.StringBuilder sm = new System.Text.StringBuilder();
+                int lm = 0;
+                double px = VmxGame.ProbeX, pz = VmxGame.ProbeZ;
+                for (int jz = -16; jz <= 16; jz++)
+                {
+                    for (int jx = -16; jx <= 16; jx++)
+                    {
+                        double x = px + jx, z = pz + jz, h = World.HAt(x, z);
+                        RaycastHit q;
+                        if (!Physics.Raycast(new Vector3((float)x, (float)(h + 8), (float)z), Vector3.down, out q, 16f, mask, QueryTriggerInteraction.Ignore)) { sm.Append('X'); lm++; }
+                        else
+                        {
+                            double dev = q.point.y - h;
+                            sm.Append(dev > 0.5 ? 'P' : dev < -0.5 ? 'D' : System.Math.Abs(dev) > 0.1 ? '~' : '.');
+                        }
+                    }
+                    sm.Append('\n');
+                }
+                Debug.Log("AUDIT local " + px + "," + pz + " miss=" + lm + " (X мимо, P выше HAt>0.5, D ниже HAt>0.5, ~ отклонение>0.1 м)\n" + sm);
+            }
             return go;
         }
 
@@ -263,13 +494,18 @@ namespace Vmx
 
         static string PICK(string[] a, double j) { return a[M.ClampI((int)(j * a.Length), 0, a.Length - 1)]; }
 
-        // модель в меш + коллизию в PropHash (pr — радиус; 0 — без коллизии)
-        static void Put(MB mb, PropHash props, string mn, double x, double z, double gy, double h, double yaw, double snowY, double snowAmt, double pr, double tint = 0)
+        // запись о постановке пропса: «что и где» (решение) отделено от
+        // «выдать в меш». Решения чистые (хэши, HAt, маски) и считаются по
+        // строкам сетки параллельно; выдача идёт по тайлам параллельно — меш
+        // каждого тайла пишет один поток, записи тайла идут в исходном
+        // порядке скана, так что сами меши те же. Модели грузит только
+        // главный поток (Resources.Load) до параллельной выдачи. AO-пятна и
+        // коллизии собираются потом в исходном порядке скана — мир и хэш
+        // пропсов те же, что были (пропсы занимали 5.4 с старта в один поток)
+        struct PropRec
         {
-            KenneyModel m = Kenney.Load(mn);
-            if (!m.ok) return;
-            Kenney.Place(mb, m, x, z, gy, h, yaw, snowY, snowAmt, tint);
-            if (pr > 0) props.Add(x, z, pr);
+            public int tile, kind; public string mdlName; public KenneyModel mdl;
+            public double x, z, gy, h, yaw, snowY, snowAmt, pr, tint;
         }
 
         // детерминированный скан всей карты сеткой 6 м; зоны: русло каньона
@@ -278,30 +514,37 @@ namespace Vmx
         // (цветы/трава, без коллизии), каменные сады (плиты)
         static int FillProps(Transform root, Material mat, PropHash props)
         {
+            // T1: список AO-пятн чистится — мир перестраивается целиком,
+            // Place наберёт его заново
+            Kenney.ao.Clear();
             // пропсы — тем же тайлам 256 м (8×8), а не четыре меша на весь
             // остров: дальние тайлы не рисуются в кадре и в тенях
             const int PTN = 8;
             double PTS = World.WORLD / PTN;
             MB[][] ptiles = new MB[PTN * PTN][];
-            MB TB(int kind, double x, double z)
-            {
-                int tx = M.ClampI((int)Math.Floor((x + World.HALF) / PTS), 0, PTN - 1);
-                int tz = M.ClampI((int)Math.Floor((z + World.HALF) / PTS), 0, PTN - 1);
-                MB[] b = ptiles[tx * PTN + tz];
-                if (b == null)
-                {
-                    b = new MB[4];
-                    for (int i = 0; i < 4; i++) b[i] = new MB();
-                    ptiles[tx * PTN + tz] = b;
-                }
-                return b[kind];
-            }
-            int count = 0;
             // сетка 6 м вместо 8: мир выходил пустым (ряды пикетов на горизонте,
             // скриншоты смоки108) — плотность ×1.8
             const double PR = 6;
-            for (int pi = -171; pi <= 170; pi++)
-                for (int pj = -171; pj <= 170; pj++)
+            const int PI0 = -171, PI1 = 170;
+            // запись решения: тайл — по точке сетки (px, pz), как прежде
+            // брали TB(kind, px, pz); постановка — в (x, z)
+            void Rec(List<PropRec> row, int kind, double tx, double tz, string mn,
+                     double x, double z, double gy, double h, double yaw, double snowY, double snowAmt, double pr, double tint)
+            {
+                int txi = M.ClampI((int)Math.Floor((tx + World.HALF) / PTS), 0, PTN - 1);
+                int tzi = M.ClampI((int)Math.Floor((tz + World.HALF) / PTS), 0, PTN - 1);
+                row.Add(new PropRec
+                {
+                    tile = txi * PTN + tzi, kind = kind, mdlName = mn,
+                    x = x, z = z, gy = gy, h = h, yaw = yaw, snowY = snowY, snowAmt = snowAmt, pr = pr, tint = tint
+                });
+            }
+            // решения — по строкам параллельно (каждая строка пишет свой список)
+            List<PropRec>[] rows = new List<PropRec>[PI1 - PI0 + 1];
+            M.PFor(PI0, PI1 + 1, pi =>
+            {
+                List<PropRec> row = new List<PropRec>();
+                for (int pj = PI0; pj <= PI1; pj++)
                 {
                     double jx = M.Hash2(pi * 13 + 7, pj * 29 + 3), jz = M.Hash2(pi * 31 + 11, pj * 17 + 5);
                     double px = pi * PR + jx * PR, pz = pj * PR + jz * PR;
@@ -310,7 +553,9 @@ namespace Vmx
                     for (int fi = 0; fi < World.WHO.Count && !inFeat; fi++) inFeat = InBox(World.WHO[fi], px, pz);
                     if (inFeat) continue;
                     double h = World.HAt(px, pz);
-                    if (h < World.SEA + 0.5) continue;   // под водой пропсов нет
+                    // T1: лес спускается к самому урезу — порог 0.05 м над
+                    // водой (было 0.5); h >= SEA, так что в воде пропсов нет
+                    if (h < World.SEA + 0.05) continue;
                     V2 g = World.GradAt(px, pz);
                     double sl = Math.Sqrt(g.x * g.x + g.z * g.z);
                     bool inClear = false;
@@ -328,16 +573,9 @@ namespace Vmx
                     if (World.DuneMask(px, pz) > 0.55)
                     {
                         if (M.Hash2(pi * 41 + 7, pj * 43 + 11) < 0.10)
-                        {
-                            double ch = 1.0 + jx * 1.2;
-                            Put(TB(2, px, pz), props, PICK(CACT, jz), px, pz, h, ch, yaw, -1, 0, 0.5);
-                            count++;
-                        }
+                            Rec(row, 2, px, pz, PICK(CACT, jz), px, pz, h, 1.0 + jx * 1.2, yaw, -1, 0, 0.5, 0);
                         else if (M.Hash2(pi * 3 + 29, pj * 5 + 17) < 0.16)
-                        {
-                            Put(TB(2, px, pz), props, PICK(FLAT, jz), px, pz, h, 0.5 + jx * 0.4, yaw, -1, 0, 0);
-                            count++;
-                        }
+                            Rec(row, 2, px, pz, PICK(FLAT, jz), px, pz, h, 0.5 + jx * 0.4, yaw, -1, 0, 0, 0);
                         continue;
                     }
                     // пляжи: пальмы у моря и у озера
@@ -349,11 +587,7 @@ namespace Vmx
                         // погружённый ствол сквозь воду не видно (скрин
                         // 142); ниже и короче, крона не уводится на 10 м
                         if (h > World.SEA + 0.6 && M.Hash2(pi * 7 + 41, pj * 11 + 3) < 0.16)
-                        {
-                            double ph2 = 4.5 + jx * 3;
-                            Put(TB(0, px, pz), props, PICK(PALM, jz), px, pz, h, ph2, yaw, -1, 0, 0.6);
-                            count++;
-                        }
+                            Rec(row, 0, px, pz, PICK(PALM, jz), px, pz, h, 4.5 + jx * 3, yaw, -1, 0, 0.6, 0);
                         continue;
                     }
                     // джунгли: пальмы и широкие деревья, кусты под пологом
@@ -361,16 +595,11 @@ namespace Vmx
                     if (jm > 0.35)
                     {
                         if (jx < jm * 0.9)
-                        {
-                            double th = 6.5 + jz * 4;
-                            Put(TB(0, px, pz), props, jz < 0.5 ? PICK(PALM, jx) : PICK(OAK, jx), px, pz, h, th, yaw, -1, 0, 0.65);
-                            count++;
-                        }
+                            Rec(row, 0, px, pz, jz < 0.5 ? PICK(PALM, jx) : PICK(OAK, jx), px, pz, h, 6.5 + jz * 4, yaw, -1, 0, 0.65, 0);
                         else if (M.Hash2(pi * 5 + 19, pj * 23 + 29) < jm * 0.8)
                         {
                             double qx = px + 2.6, qz = pz + 2.6;
-                            Put(TB(2, px, pz), props, PICK(BUSH, jx), qx, qz, World.HAt(qx, qz), 0.9 + jx * 0.5, yaw, -1, 0, 0.55);
-                            count++;
+                            Rec(row, 2, px, pz, PICK(BUSH, jx), qx, qz, World.HAt(qx, qz), 0.9 + jx * 0.5, yaw, -1, 0, 0.55, 0);
                         }
                         continue;
                     }
@@ -381,38 +610,80 @@ namespace Vmx
                     {
                         // индивидуальный масштаб и тон: плантация одинаковых
                         // конусов на референсе — лес разной высоты и оттенка
-                        double th = (6 + jz * 5) * (0.75 + 0.7 * M.Hash2(pi * 91 + 13, pj * 83 + 29));
+                        // ёлки крупнее и ниже по снегу: P0-3 (скрин 19.12) —
+                        // дальние сосны читались белыми шипами: шапка от 0.45
+                        // высоты закрашала бо́льшую часть конуса
+                        double th = (8 + jz * 5) * (0.8 + 0.6 * M.Hash2(pi * 91 + 13, pj * 83 + 29));
                         string tn = jx > fm * 0.45 ? PICK(OAK, jz) : PICK(PINE, jz);
-                        Put(TB(0, px, pz), props, tn, px, pz, h, th, yaw, -1, 0, 0.6 + jz * 0.2,
+                        Rec(row, 0, px, pz, tn, px, pz, h, th, yaw, -1, 0, 0.6 + jz * 0.2,
                             (M.Hash2(pi * 47 + 5, pj * 59 + 7) - 0.5) * 0.16);
-                        count++;
                     }
                     else if (h > 50 && M.Hash2(pi * 13 + 1, pj * 19 + 7) < 0.10)
                     {
                         // снежники: ели со снежной шапкой (snowY в локальных
                         // координатах модели: выше — белый)
-                        double th = 5 + jz * 4;
-                        Put(TB(0, px, pz), props, PICK(PINE, jz), px, pz, h, th, yaw, 0.45, 0.85, 0.6);
-                        count++;
+                        Rec(row, 0, px, pz, PICK(PINE, jz), px, pz, h, 7 + jz * 5, yaw, 0.62, 0.6, 0.6, 0);
                     }
                     else if (M.Hash2(pi * 29 + 3, pj * 23 + 11) < 0.08 * VmxQuality.VegMul)
                     {
                         // луга: цветы и трава — декорация без коллизии;
                         // плотность ×VegMul (десктоп 2.2, lite 1.0)
-                        Put(TB(3, px, pz), props, jx < 0.5 ? PICK(FLOW, jz) : PICK(FLAT, jz), px, pz, h, 0.35 + jx * 0.3, yaw, -1, 0, 0);
-                        count++;
+                        Rec(row, 3, px, pz, jx < 0.5 ? PICK(FLOW, jz) : PICK(FLAT, jz), px, pz, h, 0.35 + jx * 0.3, yaw, -1, 0, 0, 0);
                     }
                     // каменные сады: плиты Kenney убраны (пользователь),
                     // круги CR_GARDENS остаются для semantics трассы
                 }
+                rows[pi - PI0] = row;
+            });
+            // общий порядок — строки → колонки, как в прежнем однократном скане
+            List<PropRec> all = new List<PropRec>();
+            for (int r = 0; r < rows.Length; r++) all.AddRange(rows[r]);
             // валуны и брёвна на колее (CR_OBST): видимые пропсы поверх бугров
             for (int i = 0; i < World.CR_OBST.Count; i++)
             {
                 ObstDef O = World.CR_OBST[i];
                 double oh = World.HAt(O.x, O.z);
-                if (O.log) Put(TB(1, O.x, O.z), props, i % 2 == 0 ? "log" : "log_large", O.x, O.z, oh, 0.6, i * 1.3, -1, 0, 1.2);
-                else Put(TB(1, O.x, O.z), props, i % 2 == 0 ? "rock_largeA" : "rock_largeB", O.x, O.z, oh, 1.8 + O.r * 0.4, i * 1.3, -1, 0, O.r * 0.8);
-                count++;
+                if (O.log) Rec(all, 1, O.x, O.z, i % 2 == 0 ? "log" : "log_large", O.x, O.z, oh, 0.6, i * 1.3, -1, 0, 1.2, 0);
+                else Rec(all, 1, O.x, O.z, i % 2 == 0 ? "rock_largeA" : "rock_largeB", O.x, O.z, oh, 1.8 + O.r * 0.4, i * 1.3, -1, 0, O.r * 0.8, 0);
+            }
+            int count = all.Count;
+            List<int>[] byTile = new List<int>[PTN * PTN];
+            // модели грузит только главный поток (Resources.Load); после этого
+            // параллельная выдача работает с готовыми объектами без кэша
+            for (int i = 0; i < all.Count; i++)
+            {
+                PropRec rc = all[i];
+                rc.mdl = Kenney.Load(rc.mdlName);
+                all[i] = rc;
+                if (byTile[rc.tile] == null) byTile[rc.tile] = new List<int>();
+                byTile[rc.tile].Add(i);
+            }
+            bool[] placed = new bool[all.Count];
+            M.PFor(0, PTN * PTN, t =>
+            {
+                List<int> idx = byTile[t];
+                if (idx == null) return;
+                MB[] b = new MB[4];
+                for (int k = 0; k < 4; k++) b[k] = new MB();
+                for (int q = 0; q < idx.Count; q++)
+                {
+                    int i = idx[q];
+                    PropRec rc = all[i];
+                    KenneyModel m = rc.mdl;
+                    if (m == null || !m.ok || m.v.Count == 0) continue;
+                    Kenney.PlaceGeom(b[rc.kind], m, rc.x, rc.z, rc.gy, rc.h, rc.yaw, rc.snowY, rc.snowAmt, rc.tint);
+                    placed[i] = true;
+                }
+                ptiles[t] = b;
+            });
+            // AO-пятна и коллизии — в исходном порядке скана: дедупликация
+            // PropHash (внутри 1 м) и порядок списка AO зависят от него
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (!placed[i]) continue;
+                PropRec rc = all[i];
+                Kenney.AoAdd(rc.mdl, rc.x, rc.z, rc.h);
+                if (rc.pr > 0) props.Add(rc.x, rc.z, rc.pr);
             }
             string[] pnames = { "trees", "rocks", "shrubs", "tufts" };
             for (int pi2 = 0; pi2 < ptiles.Length; pi2++)

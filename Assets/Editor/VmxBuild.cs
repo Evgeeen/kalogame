@@ -28,6 +28,45 @@ public static class VmxBuild
                 rendererPath);
         }
         var rendererData = AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.Universal.UniversalRendererData>(rendererPath);
+        // SSAO renderer feature добавляется в билд-время с явными ссылками на
+        // шейдер/шум: если его добавлять в рантайме (VmxGame), в плеере ресурсы
+        // стрипаются — спам «Couldn't find the required resources» без самого AO
+        {
+            if (rendererData != null &&
+                !rendererData.TryGetRendererFeature<UnityEngine.Rendering.Universal.ScreenSpaceAmbientOcclusion>(out _))
+            {
+                var ssao = ScriptableObject.CreateInstance<UnityEngine.Rendering.Universal.ScreenSpaceAmbientOcclusion>();
+                // дешёвый вариант AO: глубина + градиентный шум (без текстур
+                // и normals-препасса). URP 17 держит настройки во вложенном
+                // m_Settings. Фича обязана быть сериализована в билде: иначе
+                // плеер стрипает её ресурсы из глобального реестра настроек
+                // и орёт «Couldn't find the required resources» без самого AO
+                var so = new SerializedObject(ssao);
+                var src = so.FindProperty("m_Settings.Source"); if (src != null) src.intValue = 0;
+                var mth = so.FindProperty("m_Settings.AOMethod"); if (mth != null) mth.intValue = 1;
+                so.ApplyModifiedProperties();
+                AssetDatabase.AddObjectToAsset(ssao, rendererData);
+                rendererData.rendererFeatures.Add(ssao);
+                EditorUtility.SetDirty(rendererData);
+                Debug.Log("VMX BUILD ssao feature serialized (Source=Depth, InterleavedGradient)");
+            }
+        }
+        // Poly Haven CC0 (Resources/vmtex2): нормал-мапы обязаны быть linear,
+        // альбедо — sRGB. Дефолтный импорт png в linear-проекте даёт
+        // sRGBTexture=true и нормал-мапе — бамп уходит в белёсую кашу
+        foreach (var guid in AssetDatabase.FindAssets("t:Texture2D",
+                     new[] { "Assets/Resources/vmtex2" }))
+        {
+            var path = AssetDatabase.GUIDToAssetPath(guid);
+            var imp = AssetImporter.GetAtPath(path) as TextureImporter;
+            if (imp == null) continue;
+            bool isNormal = path.EndsWith("_n.png");
+            if (imp.sRGBTexture == !isNormal)
+            {
+                imp.sRGBTexture = !isNormal;
+                imp.SaveAndReimport();
+            }
+        }
         var urpOld = File.Exists(urpPath)
             ? AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset>(urpPath)
             : null;
@@ -123,6 +162,13 @@ public static class VmxBuild
     static int Build(BuildTarget target, string location)
     {
         EnsureScene();
+        if (target == BuildTarget.WebGL)
+        {
+            // здесь, а не только в BuildWebGL: BuildAll зовёт Build напрямую и
+            // меню-метод обходил — на сервер (без Content-Encoding) уходил gzip
+            PlayerSettings.WebGL.compressionFormat = UnityEditor.WebGLCompressionFormat.Disabled;
+            PlayerSettings.WebGL.debugSymbolMode = UnityEditor.WebGLDebugSymbolMode.Off;
+        }
         BuildPlayerOptions opts = new BuildPlayerOptions();
         opts.scenes = new string[] { ScenePath };
         opts.locationPathName = location;
@@ -218,6 +264,36 @@ public static class VmxBuild
                 "        });\n" +
                 "        canvas.addEventListener(\"mousedown\", function () { canvas.focus(); });");
         }
+        // Оверлей «генерация мира»: бут в WebGL долгователен (миры строятся
+        // однопоточно) — без индикатора страница выглядит зависшей. Показ:
+        // progress>=1 (скачалось, начался бут); скрытие: первый кадр (jslib)
+        // или резолв промиса createUnityInstance.
+        if (!html.Contains("id=\"vmx-boot\""))
+        {
+            string oldCanvas = "<canvas id=\"unity-canvas\" width=960 height=600 tabindex=\"-1\"></canvas>";
+            if (html.Contains(oldCanvas))
+                html = html.Replace(oldCanvas,
+                    "<div id=\"vmx-boot\" style=\"position:fixed;left:12px;bottom:12px;z-index:60;display:none;" +
+                    "background:rgba(10,10,14,.82);color:#eee;font:14px/1.45 system-ui,sans-serif;" +
+                    "padding:10px 14px;border-radius:10px\">" +
+                    "Генерация мира\u2026<br><span style=\"opacity:.65;font-size:12px\">" +
+                    "в браузере это медленнее, чем на десктопе \u2014 не закрывайте вкладку</span></div>\n      " +
+                    oldCanvas);
+            else Debug.LogWarning("VMX: index.html — канвас не найден, оверлей не добавлен");
+        }
+        string oldProg = "document.querySelector(\"#unity-progress-bar-full\").style.width = 100 * progress + \"%\";";
+        if (html.Contains(oldProg) && !html.Contains("if (progress >= 1)"))
+            html = html.Replace(oldProg, oldProg +
+                "\n          if (progress >= 1) { var ob = document.getElementById(\"vmx-boot\"); if (ob) ob.style.display = \"block\"; }");
+        string oldHideLb = "document.querySelector(\"#unity-loading-bar\").style.display = \"none\";";
+        if (html.Contains(oldHideLb) && !html.Contains("ob0"))
+            html = html.Replace(oldHideLb, oldHideLb +
+                "\n                var ob0 = document.getElementById(\"vmx-boot\"); if (ob0) ob0.style.display = \"none\";");
+        string oldFocusTail = "canvas.addEventListener(\"mousedown\", function () { canvas.focus(); });";
+        if (html.Contains(oldFocusTail) && !html.Contains("__vmxHideOverlay"))
+            html = html.Replace(oldFocusTail, oldFocusTail +
+                "\n        window.__vmxHideOverlay = function () { var e = document.getElementById(\"vmx-boot\"); if (e) e.style.display = \"none\"; };");
+        File.WriteAllText(p, html);
         string oldW = "canvas.style.width = \"960px\";";
         string oldH = "canvas.style.height = \"600px\";";
         string oldHide = "document.querySelector(\"#unity-loading-bar\").style.display = \"none\";";

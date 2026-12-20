@@ -23,7 +23,9 @@ Shader "Vmx/Water"
             Tags { "LightMode" = "UniversalForward" }
             Blend SrcAlpha OneMinusSrcAlpha
             ZWrite Off
-            Cull Back
+            // сетка воды Б3 генерируется в коде; развёртка трис не верифици-
+            // ровалась визуально — Cull Off страхует от перевёрнутого лица
+            Cull Off
             HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
@@ -89,6 +91,20 @@ Shader "Vmx/Water"
                 return c;
             }
 
+            // Б3: две синусоиды зыби. Считаются НА ПИКСЕЛЬ (фрагментный шейдер):
+            // вершины сетки стоят через 13.5 м, а длины волн 7.0 и 4.5 м —
+            // смещение вершин и «дыхание» пены из вершинной выборки давали
+            // каждой вершине случайную фазу: вода распадалась на плоские
+            // треугольники 13.5 м с разной высотой и пеной (кадры wview,
+            // прямые стыки у нижней кромки). Наклон волн для нормали —
+            // аналитической производной ниже, геометрия не гнётся
+            float waveSum(float2 w, float t)
+            {
+                float2 d1 = float2(0.8, 0.6), d2 = float2(-0.5, 0.87);
+                return sin(dot(w, d1) * 0.9 + t * 1.1) * 0.55
+                     + sin(dot(w, d2) * 1.4 - t * 0.8) * 0.35;
+            }
+
             Varyings vert(Attributes IN)
             {
                 Varyings OUT;
@@ -109,21 +125,40 @@ Shader "Vmx/Water"
                 float2 d1 = float2(0.8, 0.6), d2 = float2(-0.5, 0.87);
                 float n1 = vnoise(w * 0.7 + d1 * t1 * 0.5);
                 float n2 = vnoise(w * 1.3 - d2 * t2 * 0.6);
+                // шумовые составляющие убавлены вдвое: пятнистая крапинка на
+                // глади (и в distortии отражения) читалась как мармелад
                 float2 grad = d1 * (cos(dot(w, d1) * 0.42 + t1) * 0.05
-                                 + (n1 - 0.5) * 0.22)
+                                 + (n1 - 0.5) * 0.12)
                             + d2 * (cos(dot(w, d2) * 0.71 - t2) * 0.04
-                                 + (n2 - 0.5) * 0.16);
+                                 + (n2 - 0.5) * 0.09);
+                // критика 19.12: дальняя рябь муарила в сетку — затухание
+                // после 60 м, к 220 м нормаль полностью плоская
+                float dist = length(_WorldSpaceCameraPos - IN.positionWS);
+                grad *= 1.0 - saturate((dist - 60.0) / 160.0);
                 float3 n = normalize(float3(-grad.x, 1.0, -grad.y));
 
                 // глубина до дна (карта высот террейна) — до цвета тела:
-                // мелководье бирюзовое, глубина тёмно-синяя; пена — кромка
+                // мелководье бирюзовое, глубина тёмно-зелёная; пена — кромка
                 float2 hUV = (w + 1025.0) / 2050.0;   // world→пиксельный центр
                 float bed = SAMPLE_TEXTURE2D(_WaterHeight, sampler_WaterHeight, hUV).r;
                 float depth = 0.35 - bed;             // SEA до дна
+                // Б3: производная волн аналитически — нормаль идёт за зыбью,
+                // а не только за мелкой рябью
+                float damp = saturate(depth / 0.6);
+                float2 wg = (cos(dot(w, d1) * 0.9 + _Time.y * 1.1) * 0.495 * d1
+                           + cos(dot(w, d2) * 1.4 - _Time.y * 0.8) * 0.49 * d2)
+                          * 0.12 * damp;
+                n = normalize(n + float3(-wg.x, 0, -wg.y));
                 float shallowFade = 1.0 - saturate(max(depth, 0.0) / 1.6);
-                float3 body = lerp(_WaterColor.rgb * 0.45,
-                                   float3(0.16, 0.46, 0.48),
-                                   shallowFade * 0.85);
+                // Т3-референс: мелководье бирюзовое, глубина — стеклянчатый
+                // зелёно-коричневый ~(0.12,0.14,0.09), не синий пластик.
+                // _WaterColor оставлен рычагом оттенка глубины: сдвиг к
+                // зелёно-коричневому зашит множителем
+                // критика 19.12: старая глубина (0.145,0.147,0.072) читалась
+                // мутным серо-коричневым; стекло-тилль с бирюзовым мелководьем
+                float3 deepCol = float3(0.045, 0.135, 0.145);
+                float3 body = lerp(deepCol, float3(0.20, 0.40, 0.38),
+                                   shallowFade * 0.7);
 
                 float3 v = normalize(_WorldSpaceCameraPos - IN.positionWS);
                 // френель: прямо над водой видно тело, на скользящем угле —
@@ -132,29 +167,73 @@ Shader "Vmx/Water"
                 float3 col = body;
             #if defined(VmxRefl)
                 float2 ruv = GetNormalizedScreenSpaceUV(IN.positionCS);
-                ruv += n.xz * 0.035;                  // distortия рябью
+                // зеркальная камера — с «перевёрнутым» верхом (Euler(−x, y, −z):
+                // up смотрит вниз, как у настоящего отражения), её кадр
+                // относительно экрана перевёрнут по вертикали: без сдвига
+                // вода показывала отражённое низом вверх (ревью 20.12)
+                ruv.y = 1.0 - ruv.y;
+                ruv += n.xz * 0.02;                   // distortия рябью
                 ruv = ruv * 0.98 + 0.01;              // без вылезания за край RT
                 float3 refl = SAMPLE_TEXTURE2D(_ReflTex, sampler_ReflTex, ruv).rgb;
-                col = lerp(col, refl, saturate(fres) * 0.85);
+                // Т3: смешивание с отражением снижено 0.85 → 0.5 — на
+                // скользящем угле френель больше не вымывает тело воды
+                // в бледно-голубой пластик.
+                // критика 19.12 (кадры wview/cap2): тёмные угловатые пятна
+                // на глади — отражение тёмных склонов в RT; подмешиваем цвет
+                // горизонта, отражение перестаёт проседать в чёрное
+                refl = lerp(refl, _SkyColor.rgb, 0.4);
+                col = lerp(col, refl, saturate(fres) * 0.4);
             #else
                 col = lerp(col, _SkyColor.rgb, fres * 0.8);
             #endif
 
-                // блик солнца: узкий блеск по гребням + широкое мягкое сияние.
-                // Тени вода не читает — на плоскости Y карта теней вырождается
+                // блик солнца (Т3): pow 600 → 100 — блеск шире и теплее
+                // (тёплый множитель), широкое сияние мягче: степень 60 → 40,
+                // коэффициент 0.06 → 0.035. Тени вода не читает — на плоскости
+                // Y карта теней вырождается
                 float3 hv = normalize(v + GetMainLight().direction);
-                float spec = pow(max(0.0, dot(n, hv)), 600.0) * 1.5
-                           + pow(max(0.0, dot(n, hv)), 60.0) * 0.06;
-                col += _SunColor.rgb * GetMainLight().color.rgb * spec;
+                float ndh = max(0.0, dot(n, hv));
+                float spec = pow(ndh, 100.0) * 1.0 + pow(ndh, 40.0) * 0.035;
+                col += _SunColor.rgb * GetMainLight().color.rgb * spec
+                       * float3(1.0, 0.92, 0.80);
 
-                float alpha = 0.88;
-                float shallow = 1.0 - saturate(depth / 0.45);
+                // Т3: альфа по глубине — на depth 0 мелководье прозрачное
+                // (0.35, видно дно), к 1.2 м и глубже плотное (0.9); плавно
+                // через smoothstep. Константа 0.88 ушла
+                // критика 19.12 (P1.4): через мелководье просвечивали крупные
+                // полигональные плиты террейна — альфа мелководья выше, тело
+                // теплее, фасетки перестают читаться плитами
+                float alpha = lerp(0.5, 0.9,
+                                   smoothstep(0.0, 1.2, max(depth, 0.0)));
+                // критика 19.12: зубчатая сине-зелёная кромка — тонкие слипы
+                // воды поверх песка на склоне; альфа гаснет к нулю у уреза,
+                // берег остаётся за мокрый песок террейна
+                alpha *= smoothstep(0.0, 0.25, max(depth, 0.0));
+                // пена: полоса ~0.9 м у уреза (расширена 0.5 → 0.9 — на
+                // кадре wview кромка без пены не читалась) с дыханием кромки
+                // по времени — накат/откат
+                // критика 19.12 (кадры wview/cap0): пена читалась бледной
+                // лентой по всей кромке и «белыми зубами» на дальнем берегу —
+                // полоса 0.9→0.5 м, маска шумов жёстче, цвет теплее (мокрый
+                // песок + белёсое), альфа пены ниже воды-стекла не уходит
+                float shallow = 1.0 - saturate(depth / 0.5);
+                // накат/откат — та же зыбь, на пиксель; у берега (damp → 0)
+                // кромка замирает
+                float breath = 0.55 + 0.45 * saturate(waveSum(w, _Time.y) * damp * 1.6 + 0.5);
                 float fn = vnoise(w * 1.1 + float2(t1, t2) * 0.5);
-                float foam = shallow * smoothstep(0.40, 0.70, fn) * step(0.0, depth);
-                col = lerp(col, _FoamColor.rgb, foam * 0.65);
-                alpha = max(alpha, 0.88 + foam * 0.1);
+                float foam = shallow * breath
+                             * (0.35 + 0.65 * smoothstep(0.55, 0.85, fn))
+                             * smoothstep(0.0, 0.10, depth);
+                float3 foamCol = lerp(_FoamColor.rgb, float3(0.55, 0.42, 0.28), 0.45);
+                col = lerp(col, foamCol, foam * 0.6);
+                // пена плотнее воды: там, где она есть, альфа к 0.95
+                alpha = max(alpha, foam * 0.6);
 
-                col = vmxGradeWater(col);
+                // критика 19.12: горизонт воды не сливался с туманом —
+                // дальняя гладь подтягивается к цвету горизонта неба
+                col = lerp(col, _SkyColor.rgb,
+                           saturate((dist - 250.0) / 500.0) * 0.6);
+                // vmxGradeWater снят: tone-operator — ACES в пост-волume
                 half3 fogged = MixFog(col, IN.fogFactor);
                 return half4(fogged, alpha);
             }

@@ -59,17 +59,22 @@ namespace Vmx
         public static readonly int N = (int)(WORLD / CELL) + 1;   // 1025
         public const double SEA = 0.35;
         public const int GRASS = 0, SAND = 1, ROCK = 2, MUD = 3, DIRT = 4, WATER = 5, SNOW = 6;
-        public static readonly double[] SURF_GRIP = { 1.00, 0.80, 0.90, 0.62, 0.95, 0.35, 0.70 };
+        // μ по классам (ТЗ итер.3, диапазоны из ТЗ): трава 0.80-0.90, песок
+        // 0.65-0.75, камень 0.90-1.0, мокрый песок/грязь 0.50-0.65, грунт
+        // 0.90 (утрамбованный), вода 0.30, снег 0.55-0.65. Порядок:
+        // GRASS SAND ROCK MUD DIRT WATER SNOW
+        public static readonly double[] SURF_GRIP = { 0.85, 0.70, 0.95, 0.58, 0.90, 0.30, 0.60 };
         // песок/грязь/снег смягчены: с прежними 0.50/0.62/0.45 топ на прямой
         // выходил ~35 км/ч даже на ровном (тяга против сопротивления), теперь 50+
         public static readonly double[] SURF_DRAG = { 0.25, 0.42, 0.22, 0.50, 0.35, 1.40, 0.38 };
-        // C1: боковое сцепление (снос). Ниже продольного (SURF_GRIP): на
-        // грязи/снегу/воде предел ниже и байк валит в повороте, на траве и
-        // грунте держит как раньше. Порядок классов: GRASS SAND ROCK MUD DIRT WATER SNOW
-        public static readonly double[] MU_LAT = { 1.00, 0.75, 0.95, 0.45, 0.90, 0.30, 0.45 };
+        // C1: боковое сцепление (снос). Ниже продольного: на песке/траве/снегу
+        // предел ниже — байк дрифтит в повороте, как на настоящем эндуро
+        public static readonly double[] MU_LAT = { 0.75, 0.60, 0.90, 0.45, 0.80, 0.25, 0.45 };
         public static readonly string[] SURF_NAME = { "трава", "песок", "камень", "грязь", "грунт", "вода", "снег" };
+        // Т1: тёплая живописная палитра — трава теплее и суше (олива), песок
+        // тёпло-охристый, камень чуть теплее; вода/снег не тронуты
         public static readonly double[][] COL = {
-            new double[]{0.25,0.37,0.20}, new double[]{0.76,0.68,0.45}, new double[]{0.48,0.49,0.52}, new double[]{0.35,0.27,0.19},
+            new double[]{0.29,0.36,0.17}, new double[]{0.78,0.66,0.40}, new double[]{0.50,0.48,0.45}, new double[]{0.35,0.27,0.19},
             new double[]{0.54,0.41,0.27}, new double[]{0.10,0.25,0.37}, new double[]{0.92,0.94,0.96}
         };
 
@@ -1117,11 +1122,12 @@ namespace Vmx
             // поле колеи один раз по ячейкам 2 м (1 млн TrackFrame2 вместо
             // ~8 млн в вершинном цикле) — см. комментарий к TRKD
             TRKD = new float[N * N];
-            System.Threading.Tasks.Parallel.For(0, N, iz =>
+            M.PFor(0, N, iz =>
             {
                 double z = iz * CELL - HALF;
                 for (int ix = 0; ix < N; ix++)
                     TRKD[iz * N + ix] = (float)TrackFrame2(ix * CELL - HALF, z).d;
+                if ((iz & 127) == 0) UnityEngine.Debug.Log("BOOT-T trkD row " + iz + " " + swb.ElapsedMilliseconds);
             });
             UnityEngine.Debug.Log("BOOT-T bTrkD " + swb.ElapsedMilliseconds);
             HG = new float[N * N];
@@ -1130,7 +1136,7 @@ namespace Vmx
             // строки сетки независимы (каждая ячейка — чистая аналитика от
             // (x,z)), поэтому Parallel.For: те же числа, но на ядрах. На WebGL
             // IL2CPP однопоточный — там Parallel.For просто последовательно
-            System.Threading.Tasks.Parallel.For(0, N, iz =>
+            M.PFor(0, N, iz =>
             {
                 double z = iz * CELL - HALF;
                 for (int ix = 0; ix < N; ix++)
@@ -1355,9 +1361,11 @@ namespace Vmx
             // дюнное поле: песок и выше кромки моря — роллеры из песка
             if (h < 16 && DuneMask(x, z) > 0.55) return SAND;
             // крутизна важнее высоты: скалы и на низинах; снег — на ровных
-            // вершинах
-            if (sl > 0.45) return ROCK;
-            if (h > 55) return SNOW;
+            // вершинах. критика 19.12 («зубы» снега на гребнях): fbm-шум
+            // рвёт линии снега и камня, граница перестаёт быть контурной
+            double sn = M.Fbm(x * 0.012 + 31.7, z * 0.012 - 17.3, 2);
+            if (sl > 0.45 + sn * 0.12) return ROCK;
+            if (h > 55 + sn * 12) return SNOW;
             if (h > 40) return ROCK;
             if (h < 2.6 && WetAt(x, z) > 0.60) return MUD;
             return GRASS;

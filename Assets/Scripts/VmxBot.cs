@@ -153,15 +153,20 @@ namespace Vmx
             // по 17 с, rt 964 по таймауту). Ловим по смещению: якорь на
             // крутом, <3 м за 5 с под газом — вперёд пешком 45 м (WalkStep
             // идёт 2.6 м/с без сопротивления уклону)
-            if (!bike.air && bike.crashT <= 0 && bike.slopeFwd > 0.55)
+            // Счётчик не рвётся «заглохшим» (STALL в VmxVehicle: crashT 0.9 с
+            // каждые 1.4 с стоя на уклоне >0.55 под газом): условие crashT<=0
+            // обнуляло его, до 5 с он не дорастал — портаж не наступал никогда,
+            // бот бился о стену 45° до конца заезда (смоук 183: 7 STALL подряд
+            // у −54..−69,510; раньше там риг проваливался сквозь коллайдер)
+            if (!bike.air && tf.ti >= 0 && bike.slopeFwd > 0.55)
             {
                 if (stallT == 0) { stallAX = bike.x; stallAZ = bike.z; }
                 stallT += dt;
                 double sdx = bike.x - stallAX, sdz = bike.z - stallAZ;
                 if (sdx * sdx + sdz * sdz >= 9) stallT = 0;   // едет — якорь новый
-                else if (stallT > 5 && Sim.CurGas())
+                else if (stallT > 5 && (Sim.CurGas() || bike.crashT > 0))
                 {
-                    bike.onFoot = true; bike.speed = 0;
+                    bike.onFoot = true; bike.speed = 0; bike.crashT = 0;
                     Sim.botPortDir = travDir;
                     Sim.botPortT = tf.t + travDir * 45;
                     Sim.Log("PORTAGE steep t=" + tf.t.ToString("F0") +
@@ -251,7 +256,11 @@ namespace Vmx
             bk.gas = Math.Abs(d) < 1.35 || Math.Abs(bike.speed) < 7;
             bk.brake = Math.Abs(d) > 1.05 && Math.Abs(bike.speed) > 15;
             bk.steer = M.Clamp(d * 2.2, -1, 1);
-            bk.lean = M.Clamp(d * 2, -1, 1);
+            // на земле lean — только баланс бокового склона (ниже): от курса
+            // он копил b.balance не в ту сторону (smoke 177: 4× «HIT tilt»
+            // при lat=-0.36 — порог 0.35 едва превышен, а lean = руль давал
+            // ±1.4/с)
+            bk.lean = 0;
             // хард-эндуро: на подъёмах и при пробуксовке газ скважиной —
             // постоянный полный газ крутит заднее колесо (slip) и глохнет мотор;
             // импульсы держат колесо в полосе сцепления. На боковом склоне
@@ -268,7 +277,8 @@ namespace Vmx
                 // и цикл botEsc; замер hold=gas тот же склон едет на полный газ)
                 if (slB > 0.5 && Math.Abs(bike.speed) > 5) bk.gas = ((bike.runT * 1.6) % 1) < 0.6;
                 if (bike.slip > 0.5 && Math.Abs(bike.speed) > 5) bk.gas = ((bike.runT * 2.2) % 1) < 0.45;
-                if (Math.Abs(latB) > 0.5) bk.lean = M.Clamp(bk.lean + Math.Sign(latB) * 0.6, -1, 1);
+                // баланс копится с |lat|>0.35 (VmxVehicle), держим с 0.3
+                if (Math.Abs(latB) > 0.3) bk.lean = Math.Sign(latB) * M.Clamp((Math.Abs(latB) - 0.3) * 1.6, 0, 1);
             }
             // крутой спуск впереди: тормозим заранее (18 м); с новой физикой
             // срыва без тормоза передняя колесо ведёт в сторону (washout)
@@ -297,7 +307,7 @@ namespace Vmx
             {
                 Sim.botAvoidT -= dt;
                 bk.steer = Sim.botAvoidSide;
-                bk.lean = Sim.botAvoidSide;
+                bk.lean = 0;
                 bk.gas = Sim.botAvoidT < 1.5;
                 bk.brake = false;
                 return;
@@ -326,7 +336,7 @@ namespace Vmx
                     else
                     {
                         double dWB = M.AngDiff(Math.Atan2(wpxB - bike.x, wpyB - bike.z), bike.yaw);
-                        bk.steer = M.Clamp(dWB * 2.2, -1, 1); bk.lean = M.Clamp(dWB * 2, -1, 1);
+                        bk.steer = M.Clamp(dWB * 2.2, -1, 1); bk.lean = 0;
                         bk.gas = true; bk.brake = false;
                         return;
                     }
@@ -341,7 +351,7 @@ namespace Vmx
                 V2 gSw = World.GradAt(bike.x, bike.z);
                 double latSw = gSw.x * Math.Cos(bike.yaw) - gSw.z * Math.Sin(bike.yaw);
                 // latSw>0: гора по правую сторону — змейка уводит влево
-                bk.steer = latSw > 0 ? -1 : 1; bk.lean = bk.steer; bk.gas = true; bk.brake = false;
+                bk.steer = latSw > 0 ? -1 : 1; bk.lean = 0; bk.gas = true; bk.brake = false;
                 return;
             }
             // объезд: пробы впереди по курсу

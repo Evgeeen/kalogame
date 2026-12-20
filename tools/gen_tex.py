@@ -111,3 +111,56 @@ save("grass", grass)
 save("rock", rock)
 save("sand", sand)
 save("snow", snow)
+
+
+# ---- нормал-мапы (этап 5): из того же поля высот, конечная разность
+# по тайлу. Поля периодичны (синусы с целыми волновыми числами), поэтому
+# центральная разность на краю тайла шва не даёт
+def save_n(name, hf, strength=4.0):
+    px = bytearray(S * S * 3)
+    for y in range(S):
+        for x in range(S):
+            hx = (hf(x + 1, y) - hf(x - 1, y)) * strength
+            hy = (hf(x, y + 1) - hf(x, y - 1)) * strength
+            nx, ny, nz = -hx, -hy, 1.0
+            l = math.sqrt(nx * nx + ny * ny + nz * nz)
+            o = (y * S + x) * 3
+            px[o] = max(0, min(255, int((nx / l * 0.5 + 0.5) * 255)))
+            px[o + 1] = max(0, min(255, int((ny / l * 0.5 + 0.5) * 255)))
+            px[o + 2] = max(0, min(255, int((nz / l * 0.5 + 0.5) * 255)))
+    Image.frombytes("RGB", (S, S), bytes(px)).save(
+        "/home/backend/.zcode/workspace/329b1e32-7e33-45cc-84b2-304237530b20/"
+        "proto/mx-unity/Assets/Resources/vmtex/" + name + "_n.png")
+    print(name + "_n", "ok")
+
+
+def dirt_h(x, y):
+    return 0.07 * wf(x, y) + 0.05 * wm(x, y)
+
+
+def grass_h(x, y):
+    return 0.10 * gf(x, y) + 0.05 * gs(x, y * 3)
+
+
+def rock_h(x, y):
+    w = 3.0 * rw(x, y)
+    return 0.07 * math.sin(TAU * y * 3 / S + w) + 0.06 * rf(x, y) + 0.06 * rs(x, y)
+
+
+def sand_h(x, y):
+    w = 2.5 * sf(x, y)
+    return 0.07 * math.sin(TAU * x * 6 / S + w) + 0.05 * ss(x, y)
+
+
+def snow_h(x, y):
+    v = 0.05 * nf(x, y) + 0.04 * nn(x, y)
+    if nf(x + 7, y + 13) > 0.86:
+        v += 0.10
+    return v
+
+
+save_n("dirt", dirt_h)
+save_n("grass", grass_h)
+save_n("rock", rock_h)
+save_n("sand", sand_h)
+save_n("snow", snow_h)

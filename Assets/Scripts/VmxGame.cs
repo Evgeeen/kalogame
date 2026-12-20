@@ -12,7 +12,7 @@ namespace Vmx
     {
         // ---- флаги из hash/аргументов (как H в JS) ----
         public static int Seed;
-        public static bool BotLog, Perf, NoCard, Side, NoDamage, Auto, NoSound, LiteHash, WView;
+        public static bool BotLog, Perf, NoCard, Side, NoDamage, Auto, NoSound, LiteHash, WView, Fast, NoSsao;
         static int ShotEvery, capN, shotF;
         static bool topView;
         static int camFront;                 // 0 — вид изза спины, 1 — спереди байка
@@ -25,6 +25,10 @@ namespace Vmx
         public static string Hold = "";
         public static bool FTrace;
         public static bool WorldDump;
+        public static bool Audit;      // hash audit: лучи по коллайдеру (дыры/отклонение от HAt)
+        public static string WavPath = "";   // hash wav=/path.wav: запись финального микса игры (VmxWavTap)
+        public static int WavSec = 12;       // hash wsec=N: сколько секунд писать
+        public static double ProbeX = -53, ProbeZ = 511;   // центр локальной карты аудита (hash px=, pz=)
         public static bool Flat;   // отладка: плоская земля вместо террейна
 
         // ---- мультиплеер (VmxNet) ----
@@ -56,14 +60,32 @@ namespace Vmx
         static string bootError;
 
         // ---- состояние цикла ----
-        double hudT, perfT, quitT = -1, lastReal;
+        double hudT, perfT, perfFT, quitT = -1, lastReal;
         static double toastT;
         static string toastMsg = "";
         int frameN;
         double camX, camY, camZ;
+        // визуал байка: сглаженные высота/тангаж и цель взгляда камеры; vj* —
+        // максимумы изменения визуала за кадр (телеметрия F-строки)
+        double visY = double.NaN, pitchVis, lookY = double.NaN;
+        double whVis = double.NaN, vYs, prevYT = double.NaN;   // курва, скорость цели высоты
+        double launchPitch;                                      // тангаж линии колёс на отрыве (полёт стартует с него)
+        Transform waterT;                                         // вода (для покачивания вне игры)
+        double prevPx = double.NaN, prevPz; bool poseJump;      // телепорт байка за кадр
+        double vjP, vjY, vjH, prevVp = double.NaN, prevVy, prevVh;
         bool paused;
         double readyReal;          // момент ready=true — для BOOT-T ready->frame1
         bool f1Logged;
+        // итер. 5: дрилы приёмки (drill=N) и телеметрия dbg=1
+        static int DrillN;
+        static bool DbgOvl;
+        static bool drillStarted;
+        // P0-2/P0-4: debug-вью шейдера (hash mview=1..5: 1 маска классов,
+        // 2 albedo, 3 lighting, 4 normal, 5 маска «до» — кванты вершинного
+        // cls + кремовая полоса) и скриншот игрока (hash snap=/path.png)
+        static int DbgView;
+        static string SnapPath = "";
+        static bool snapDone;
 
         // ---- миникарта ----
         Texture2D mmBase, mmShow;
@@ -131,11 +153,27 @@ namespace Vmx
             Perf = Has(h, "perf");
             NoCard = Has(h, "nocard");
             Side = Has(h, "side");
+            // fast — отладка физики без шейдерной картинки (лёгкий пресет,
+            // без визуального террейна/маски): быстрый старт для телеметрии
+            Fast = Has(h, "fast");
             NoDamage = Has(h, "nodamage");
             Auto = Has(h, "auto");
             // lite=1 — лёгкий пресет качества на любом плеере (проверка webgl-версии на десктопе)
             LiteHash = Has(h, "lite");
+            // nossao — A/B-замер цены встроенной SSAO-фичи рендерера
+            NoSsao = Has(h, "nossao");
             WorldDump = Has(h, "world");
+            Audit = Has(h, "audit");
+            WavPath = "";
+            int wi = h.IndexOf("wav=");
+            if (wi >= 0)
+            {
+                int we = h.IndexOf('&', wi), wc = h.IndexOf(',', wi);
+                if (wc >= 0 && (we < 0 || wc < we)) we = wc;
+                WavPath = we < 0 ? h.Substring(wi + 4) : h.Substring(wi + 4, we - wi - 4);
+            }
+            WavSec = MatchInt(h, "wsec", 12);
+            ProbeX = MatchInt(h, "px", -53); ProbeZ = MatchInt(h, "pz", 511);
             Flat = Has(h, "flat");
             // тесты гоняю без окна-шума: nosound глушит мотор и одношоты
             NoSound = Has(h, "nosound");
@@ -153,6 +191,15 @@ namespace Vmx
                 Hold = e < 0 ? h.Substring(hi + 5) : h.Substring(hi + 5, e - hi - 5);
             }
             TMax = MatchInt(h, "t", 0);
+            DrillN = MatchInt(h, "drill", 0);
+            DbgOvl = Has(h, "dbg");
+            DbgView = MatchInt(h, "mview", 0);
+            int si = h.IndexOf("snap=");
+            if (si >= 0)
+            {
+                int se = h.IndexOf('&', si);
+                SnapPath = se < 0 ? h.Substring(si + 5) : h.Substring(si + 5, se - si - 5);
+            }
             TP = MatchTP(h);
             // prof=x,z — сетка высот вокруг точки в WORLDDUMP (диагностика карманов)
             int pi = h.IndexOf("prof=");
@@ -253,7 +300,8 @@ namespace Vmx
         void BootWorld()
         {
             // пресет качества: webgl или hash lite=1 → лёгкий
-            VmxQuality.Init(Application.platform == RuntimePlatform.WebGLPlayer || LiteHash);
+            VmxQuality.Fast = Fast;
+            VmxQuality.Init(Application.platform == RuntimePlatform.WebGLPlayer || LiteHash || Fast);
             // камера, свет, туман — как initThree
             Camera c = Camera.main;
             if (c == null) { GameObject cg = new GameObject("MainCamera"); c = cg.AddComponent<Camera>(); cg.tag = "MainCamera"; }
@@ -282,26 +330,40 @@ namespace Vmx
             cam.transform.position = new Vector3((float)World.SPAWN.x, 20, (float)World.SPAWN.z + 20);
             RenderSettings.fog = true;
             RenderSettings.fogColor = new Color(0.605f, 0.675f, 0.762f);
-            // туман от js-порта (180–430): с горами build 117+ (пики 300/250/160
-            // + пальцы) весь хребет оказывался за 430 м и превращался в серую
-            // стену — «резкость пропала». Отодвинут до видимости хребта
-            RenderSettings.fogStartDistance = 600f;
-            RenderSettings.fogEndDistance = 1600f;
+            // Т3-дымка → exp2: линейный 180/1100 замыливал передник и мазал
+            // горы одновременно. Критика 19.12: 0.0012 оставляла дальние
+            // деревья без дымки — 0.0015 даёт ~18% на 300 м (передник чистый)
+            // и ~89% на 1 км (горы тонут в воздухе)
+            RenderSettings.fogMode = FogMode.ExponentialSquared;
+            // P0-3 (скрин 19.12): 0.0015 давала лишь ~18% дымки на 300 м —
+            // горы оставались чёрными силуэтами; 0.0019 даёт ~28% на 300 м
+            // и ~73% на 600 м, передник при этом ещё читается
+            RenderSettings.fogDensity = 0.0019f;
             // Реалистичный свет (просьба после Dirt Town): три-light ambient —
             // небо сверху, земля снизу тёплой dirt-отбивкой, вместо плоского
             // зелёного fill; солнце теплее и ярче, тени читаются объёмнее
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.42f, 0.52f, 0.68f);
-            RenderSettings.ambientEquatorColor = new Color(0.52f, 0.55f, 0.52f);
-            RenderSettings.ambientGroundColor = new Color(0.30f, 0.27f, 0.21f);
+            // Т3: ambient ×0.7 — сильный три-light ambient добивал контраст,
+            // тени под байком и пропсами не читались
+            RenderSettings.ambientSkyColor = new Color(0.294f, 0.364f, 0.476f);
+            RenderSettings.ambientEquatorColor = new Color(0.364f, 0.385f, 0.364f);
+            RenderSettings.ambientGroundColor = new Color(0.21f, 0.189f, 0.147f);
             GameObject dl = new GameObject("sun");
             Light L = dl.AddComponent<Light>();
             L.type = LightType.Directional;
             L.color = new Color(1f, 0.90f, 0.78f);
             L.intensity = 1.25f;
-            dl.transform.rotation = Quaternion.LookRotation(new Vector3(-300, -500, -200).normalized);
+            // Т3: солнце с ~54° опущено до ~25° — мягкие тени от байка и
+            // пропсов становятся видимы вместо плоского полуденного света
+            dl.transform.rotation = Quaternion.LookRotation(new Vector3(-300, -170, -200).normalized);
             // тени солнца: террейн и деревья получают/отбрасывают — URP-каскады
-            L.shadows = LightShadows.Soft;
+            L.shadows = VmxQuality.Fast ? LightShadows.None : LightShadows.Soft;
+            // Т3-раунд2: normal bias против acne/peter-panning на террейне —
+            // без него мягкие тени не читались под деревьями на дюнах.
+            // Критика 19.12: 0.4 сжирали тени мелких пропсов (байк, кактусы) —
+            // смещение вдоль нормали выкидывало их из shadow map; 0.15
+            // оставляет acne-защиту на террейне и возвращает маленькие тени
+            L.shadowNormalBias = 0.15f;
             var urp = UnityEngine.Rendering.GraphicsSettings.defaultRenderPipeline
                 as UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset;
             if (urp != null)
@@ -311,11 +373,28 @@ namespace Vmx
                 // depth-текстура для береговой пены воды (desktop); SSAO —
                 // встроенная renderer feature URP с дефолтными настройками
                 if (VmxQuality.DepthTex) urp.supportsCameraDepthTexture = true;
+                // MSAA: 2 на десктопе (4× на 1440p iGPU давал 20 fps —
+                // заполнение в пол), 1 на lite — экономия GPU в браузере
+                urp.msaaSampleCount = VmxQuality.Lite ? 1 : 2;
+                // renderScale: на высоком разрешении десктопа рендерим 85%
+                // и растягиваем — на iGPU это −28% пикселей вместо потери
+                // SSAO/теней; на 720p/1080p и lite — полный масштаб.
+                // Монитор игрока 3840x2160 (PL2440HS): fullscreen даёт нативное
+                // разрешение, и 0.85 там = 6 млн пикселей на кадр — причина
+                // «20 fps». При высоте >=2000 рендерим 65% (внутренние
+                // ~2500x1400) и растягиваем; 1440p-случай остаётся 0.85
+                urp.renderScale = VmxQuality.Lite ? 1f
+                    : Screen.height >= 2000 ? 0.65f
+                    : Screen.height >= 1400 ? 0.85f : 1f;
                 var rd = urp.rendererDataList != null && urp.rendererDataList.Length > 0
                     ? urp.rendererDataList[0] : null;
-                if (rd != null && VmxQuality.Ssao &&
-                    !rd.TryGetRendererFeature<UnityEngine.Rendering.Universal.ScreenSpaceAmbientOcclusion>(out _))
-                    rd.rendererFeatures.Add(new UnityEngine.Rendering.Universal.ScreenSpaceAmbientOcclusion());
+                if (rd != null && VmxQuality.Ssao)
+                {
+                    if (!rd.TryGetRendererFeature<UnityEngine.Rendering.Universal.ScreenSpaceAmbientOcclusion>(out var ssaoFeat))
+                        rd.rendererFeatures.Add(new UnityEngine.Rendering.Universal.ScreenSpaceAmbientOcclusion());
+                    else if (NoSsao)
+                        ssaoFeat.SetActive(false); // hash nossao: SSAO выключен для замера
+                }
                 if (VmxQuality.Post) AddPostVolume(c);
             }
             if (skyMat != null)
@@ -325,11 +404,29 @@ namespace Vmx
             chunkMat.color = Color.white;
             // детальные текстуры классов (Resources/vmtex, tools/gen_tex.py):
             // трипланар-детайль и бамп от градиента в Vmx/VertexLit
-            chunkMat.SetTexture("_DirtTex", Resources.Load<Texture2D>("vmtex/dirt"));
-            chunkMat.SetTexture("_GrassTex", Resources.Load<Texture2D>("vmtex/grass"));
-            chunkMat.SetTexture("_RockTex", Resources.Load<Texture2D>("vmtex/rock"));
-            chunkMat.SetTexture("_SandTex", Resources.Load<Texture2D>("vmtex/sand"));
-            chunkMat.SetTexture("_SnowTex", Resources.Load<Texture2D>("vmtex/snow"));
+            // план Б (бесплатный стек): CC0-текстуры Poly Haven вместо
+            // процедурных из gen_tex.py — «пластилиновый песок и мыльные
+            // горы» были следом рисованных альбедо. vmtex остаётся как
+            // откат (старые ключи не тронуты)
+            chunkMat.SetTexture("_DirtTex", Resources.Load<Texture2D>("vmtex2/dirt"));
+            chunkMat.SetTexture("_GrassTex", Resources.Load<Texture2D>("vmtex2/grass"));
+            chunkMat.SetTexture("_RockTex", Resources.Load<Texture2D>("vmtex2/rock"));
+            chunkMat.SetTexture("_SandTex", Resources.Load<Texture2D>("vmtex2/sand"));
+            chunkMat.SetTexture("_SnowTex", Resources.Load<Texture2D>("vmtex2/snow"));
+            // нормал-мапы тех же CC0-наборов (десктопный keyword
+            // VmxDetailBump; на lite путь с конечной разностью альбедо);
+            // sRGB-флаги правит VmxBuild.EnsureScene в билд-время
+            chunkMat.SetTexture("_DirtN", Resources.Load<Texture2D>("vmtex2/dirt_n"));
+            chunkMat.SetTexture("_GrassN", Resources.Load<Texture2D>("vmtex2/grass_n"));
+            chunkMat.SetTexture("_RockN", Resources.Load<Texture2D>("vmtex2/rock_n"));
+            chunkMat.SetTexture("_SandN", Resources.Load<Texture2D>("vmtex2/sand_n"));
+                chunkMat.SetTexture("_SnowN", Resources.Load<Texture2D>("vmtex2/snow_n"));
+                // _SplatTex/_ClsTex ставятся ниже, ПОСЛЕ BuildGrid: BakeMasks
+                // читает World.HAt — при пустой сетке каждый поток Parallel.For
+                // уходил в аналитический TerrainH → InitTrack/BuildTrackGrid
+                // и параллельно мутировал TRACKS (гонка: «Index out of range»,
+                // «Destination array was not long enough», BOOT FAIL 19.12)
+                chunkMat.SetFloat("_DbgMode", DbgView);
             // detail-bump только в десктопном пресете: keyword включает
             // высокочастотное пертурирование нормали в Vmx/VertexLit
             if (VmxQuality.DetailBump) chunkMat.EnableKeyword("VmxDetailBump");
@@ -353,6 +450,12 @@ namespace Vmx
             for (int i = 0; i < Sim.TASKS.Count; i++) targets.Add(Sim.TASKS[i].tgt());
             World.BuildGrid(targets);
             BootT("grid");
+            // П0-1: сплэт-маска классов и альбедо классов — материал
+            // настраивается до Build, но маска печётся только теперь, когда
+            // HG/TRKD уже готовы (см. комментарий выше)
+            if (!VmxQuality.Fast && VmxTerrain.SplatTex == null) VmxTerrain.BakeMasks();
+            if (VmxTerrain.SplatTex != null) chunkMat.SetTexture("_SplatTex", VmxTerrain.SplatTex);
+            if (VmxTerrain.ClsTex != null) chunkMat.SetTexture("_ClsTex", VmxTerrain.ClsTex);
             int propN = 0;
             if (Flat)
             {
@@ -384,9 +487,37 @@ namespace Vmx
             Structures.Build(chunksRoot.transform, chunkMat, propHash);
             GameObject water = Structures.BuildWater();
             water.transform.SetParent(chunksRoot.transform, false);
+            waterT = water.transform;
             // planar reflection воды (десктоп): после постройки воды —
             // зеркальной камере нужен её материал
             if (VmxQuality.WaterFx) BuildReflectionCam(c);
+            // Б2: частицы (пыль/брызги/дым) — меш и материал создаются здесь
+            VmxParticles.Init();
+            // DIAG 19.12: «синий мир» — состояние камеры и рендереров земли/
+            // воды: слой, cullingMask, bounds, isVisible. Миникарта мир видит,
+            // 3D-камера нет — надо понять, режут ли тайлы на входе
+            Debug.Log("DIAG cam cull=" + cam.cullingMask + " near=" + cam.nearClipPlane +
+                " far=" + cam.farClipPlane + " clear=" + cam.clearFlags + " bg=" + cam.backgroundColor +
+                " fogMode=" + RenderSettings.fogMode + " fogD=" + RenderSettings.fogDensity + " fogC=" + RenderSettings.fogColor);
+            {
+                MeshRenderer tg0 = null, tw0 = null;
+                int ng = 0;
+                foreach (MeshRenderer r in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+                {
+                    if (r.name.StartsWith("ground ")) { ng++; if (tg0 == null) tg0 = r; }
+                    if (r.name == "water" && tw0 == null) tw0 = r;
+                }
+                if (tg0 != null)
+                    Debug.Log("DIAG tiles n=" + ng + " tile0 en=" + tg0.enabled + " layer=" + tg0.gameObject.layer +
+                        " inCull=" + ((cam.cullingMask & (1 << tg0.gameObject.layer)) != 0) +
+                        " bounds=" + tg0.bounds + " vis=" + tg0.isVisible +
+                        " verts=" + (tg0.GetComponent<MeshFilter>() != null && tg0.GetComponent<MeshFilter>().sharedMesh != null ? tg0.GetComponent<MeshFilter>().sharedMesh.vertexCount : -1) +
+                        " shader=" + (tg0.sharedMaterial != null ? tg0.sharedMaterial.shader.name : "null"));
+                if (tw0 != null)
+                    Debug.Log("DIAG water en=" + tw0.enabled + " layer=" + tw0.gameObject.layer +
+                        " inCull=" + ((cam.cullingMask & (1 << tw0.gameObject.layer)) != 0) +
+                        " bounds=" + tw0.bounds + " vis=" + tw0.isVisible);
+            }
             BootT("structures");
 
             BuildBikeScene();
@@ -415,7 +546,7 @@ namespace Vmx
             ready = true;
             Debug.Log("READY terrain=1 peak=" + World.PEAK.h.ToString("F1") +
                       " pass=" + World.PASS.h.ToString("F1") + " lake=" + World.LAKEPT.h.ToString("F1"));
-            if (TP != null || Auto || NoCard || Task0 > 0 || WorldDump || WView) StartGame();
+            if (TP != null || Auto || NoCard || Task0 > 0 || WorldDump || WView || DrillN > 0) StartGame();
         }
 
         void Update()
@@ -427,11 +558,28 @@ namespace Vmx
             double now = Time.realtimeSinceStartupAsDouble;
             double dt = Math.Min(0.05, now - lastReal);
             lastReal = now;
-            if (!f1Logged) { f1Logged = true; Debug.Log("BOOT-T ready->frame1 " + (int)((now - readyReal) * 1000)); }
+            if (!f1Logged) { f1Logged = true; Debug.Log("BOOT-T ready->frame1 " + (int)((now - readyReal) * 1000)); VmxWeb.VmxOverlayHide(); }
             // сеть: входящие (lobby/start/st/left/over), сглаживание
             // призраков, 10 Гц st в гонке — работает и в меню (зал, старт)
             VmxNet.Pump((float)Math.Min(0.25, dt));
             ReadInput();
+            // итер. 5: дриль — старт при переходе в play; Step после ReadInput
+            // (он сбрасывает pk каждый кадр), дриль выставляет свои флаги
+            if (DrillN > 0 && !drillStarted && Sim.state == "play") { drillStarted = true; VmxDrill.Start(DrillN); }
+            if (VmxDrill.Running) VmxDrill.Step(dt);
+            // скриншот для ревью (hash snap=/path.png): после прогрузки мира,
+            // frame 3 ещё пустой — ждём состояние play
+            if (SnapPath.Length > 0 && Sim.state == "play" && !snapDone)
+            {
+                snapDone = true;
+                // ScreenCapture, не Application: в Unity 6 Application-версия
+                // obsolete и проект роняет билд (error CS0619, билд ph7)
+                ScreenCapture.CaptureScreenshot(SnapPath);
+            }
+            // запись микса (hash wav=): с первого кадра игры
+            if (WavPath.Length > 0 && Sim.state == "play") VmxWavTap.Arm();
+            // Б2: интеграция частиц и billboard-меш (камера-фейсинг)
+            VmxParticles.Update((float)dt, cam);
             // в #auto бот держит курс и руль спорит с игроком (клавиши лишь
             // OR-добавляются к bk.steer) — поэтому любое нажатие игрока
             // передаёт руль ему целиком
@@ -474,6 +622,12 @@ namespace Vmx
                               " gf=" + (VmxVehicle.Inst != null && VmxVehicle.Inst.gF ? 1 : 0) +
                               " gr=" + (VmxVehicle.Inst != null && VmxVehicle.Inst.gR ? 1 : 0) +
                               " vY=" + (VmxVehicle.Inst != null ? VmxVehicle.Inst.rb.velocity.y.ToString("F2") : "?") +
+                              // Зазор низа визуального колеса до HAt под его
+                              // осью: проверка «прижат» (~0), полёт/краш — na
+                              " wf=" + (frontWheel != null && !bb.air && !bb.onFoot
+                                  ? (frontWheel.position.y - 0.35f - World.HAt(frontWheel.position.x, frontWheel.position.z)).ToString("F2") : "na") +
+                              " wr=" + (rearWheel != null && !bb.air && !bb.onFoot
+                                  ? (rearWheel.position.y - 0.35f - World.HAt(rearWheel.position.x, rearWheel.position.z)).ToString("F2") : "na") +
                               " slF=" + bb.slopeFwd.ToString("F2") + " whl=" + bb.wheelie.ToString("F2") +
                               " lv=" + bb.leanVis.ToString("F2") +
                               " cam=" + camX.ToString("F1") + "," + camY.ToString("F1") + "," + camZ.ToString("F1") +
@@ -493,21 +647,29 @@ namespace Vmx
                     perfT += dt;
                     if (perfT > 2)
                     {
+                        // сколько физических шагов успело пройти за окно:
+                        // при 20 fps и 100 Гц это 5 — спраль fps→CPU
+                        double ft = Time.fixedTime;
+                        int steps = (int)Math.Round((ft - perfFT) / Time.fixedDeltaTime);
+                        perfFT = ft;
                         perfT = 0;
-                        Debug.Log("PERF frameMs=" + (Time.deltaTime * 1000).ToString("F1"));
+                        Debug.Log("PERF frameMs=" + (Time.deltaTime * 1000).ToString("F1") +
+                                  " steps=" + steps + " fdt=" + Time.fixedDeltaTime.ToString("F3"));
                     }
                 }
             }
             else if (Sim.state != "play")
             {
                 // меню/пауза/финиш: вода покачивается, как в JS
-                GameObject w = GameObject.Find("water");
-                if (w != null)
+                // transform воды — кэш (Find каждый кадр меню/паузы не нужен)
+                if (waterT != null)
                 {
-                    Vector3 p = w.transform.position;
-                    w.transform.position = new Vector3(p.x, (float)(World.SEA + Math.Sin(now * 0.5) * 0.03), p.z);
+                    Vector3 p = waterT.position;
+                    waterT.position = new Vector3(p.x, (float)(World.SEA + Math.Sin(now * 0.5) * 0.03), p.z);
                 }
             }
+            // мотор — только в игре и без паузы (иначе гудит на паузе и на итогах)
+            VmxAudio.SetRunning(Sim.state == "play" && !paused);
             // скриншоты из собственного фреймбуфера Unity (визуальная проверка):
             // shot=N в hash — каждый N-й кадр, максимум 4 файла
             if (ShotEvery > 0 && capN < 4 && shotF++ % ShotEvery == 0)
@@ -519,9 +681,22 @@ namespace Vmx
             {
                 frameN++;
                 if (frameN % 10 == 0)
+                {
+                    // наклон под центром: yo против HAt центра на склоне завышен
+                    // сам собой (контакт колёс выше центра) — sl= отделяет
+                    // метрический завышенный yo от настоящего
+                    V2 gsl = World.GradAt(Sim.bike.x, Sim.bike.z);
                     Debug.Log("F" + frameN + " st=" + Sim.state + " x=" + Sim.bike.x.ToString("F0") + " z=" + Sim.bike.z.ToString("F0") +
                               " sp=" + Sim.bike.speed.ToString("F1") + " task=" + Sim.taskIdx + " rt=" + Sim.bike.runT.ToString("F0") +
-                              " air=" + (Sim.bike.air ? 1 : 0) + " yo=" + Sim.bike.yOff.ToString("F1") + " yw=" + Sim.bike.yaw.ToString("F2"));
+                              " air=" + (Sim.bike.air ? 1 : 0) + " yo=" + Sim.bike.yOff.ToString("F1") + " yw=" + Sim.bike.yaw.ToString("F2") +
+                              " sl=" + Math.Sqrt(gsl.x * gsl.x + gsl.z * gsl.z).ToString("F2") +
+                              // дёрганье визуала за окно: max Δ за кадр — тангаж°, курс°, высота см
+                              " vj=" + vjP.ToString("F1") + "," + vjY.ToString("F1") + "," + vjH.ToString("F1") +
+                              // мотор: обороты/передача — проверка ноты звука по передачам
+                              " rpm=" + (VmxVehicle.Inst != null ? VmxVehicle.Inst.Rpm.ToString("F0") : "-") +
+                              " g=" + (VmxVehicle.Inst != null ? VmxVehicle.Inst.Gear : 0));
+                    vjP = vjY = vjH = 0;
+                }
             }
             if (toastT > 0) toastT -= dt;
             // смоук-выход: финиш или жёсткий лимит времени
@@ -554,6 +729,9 @@ namespace Vmx
             if (Hold.IndexOf("brake") >= 0) pk.brake = true;
             if (Hold.IndexOf("steerL") >= 0) pk.steerL = true;
             if (Hold.IndexOf("steerR") >= 0) pk.steerR = true;
+            // вес вперёд/назад — дрили курвы (drill=8..10) и ручные прогоны
+            if (Hold.IndexOf("weightB") >= 0) pk.weightB = true;
+            if (Hold.IndexOf("weightF") >= 0) pk.weightF = true;
             // в меню: в сети пробел/Enter — послать «ГОНКУ» (старт у всех),
             // оффлайн — как раньше, локальный старт
             if (Sim.state == "menu" && (Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.Return)))
@@ -665,9 +843,11 @@ namespace Vmx
             BootT("startGame");
         }
 
-        // Постпроцесс: URP Volume прямо из кода (пакеты не нужны): ACES
-        // тонмаппинг, лёгкий контраст/насыщенность, слабый bloom, мягкая
-        // виньетка. Только desktop-пресет (VmxQuality.Post)
+        // Постпроцесс: URP Volume прямо из кода (пакеты не нужны): слабый
+        // bloom и мягкая виньетка. ACES и ColorAdjustments убраны: грейд уже
+        // делает шейдер (vmxGrade), а второй тонмаппинг сверху гасил и без
+        // того тусклую картинку в серую (скрины ревью). Только desktop
+        // (VmxQuality.Post)
         void AddPostVolume(Camera c)
         {
             c.allowHDR = true;
@@ -679,29 +859,45 @@ namespace Vmx
             vol.isGlobal = true;
             UnityEngine.Rendering.VolumeProfile prof =
                 ScriptableObject.CreateInstance<UnityEngine.Rendering.VolumeProfile>();
-            var ca = prof.Add<UnityEngine.Rendering.Universal.ColorAdjustments>(true);
-            ca.contrast.value = 10f;
-            ca.saturation.value = 12f;
-            var tm = prof.Add<UnityEngine.Rendering.Universal.Tonemapping>(true);
-            tm.mode.value = UnityEngine.Rendering.Universal.TonemappingMode.ACES;
             var bl = prof.Add<UnityEngine.Rendering.Universal.Bloom>(true);
             bl.intensity.value = 0.35f;
             bl.threshold.value = 1.05f;
             var vi = prof.Add<UnityEngine.Rendering.Universal.Vignette>(true);
             vi.intensity.value = 0.22f;
             vi.smoothness.value = 0.55f;
+            // план Б (бесплатный стек): единственный tone-operator — ACES в
+            // пост-волume; knee-грейд vmxGrade из шейдеров террейна и воды
+            // снят, иначе двойная компрессия мылит картинку
+            var tm = prof.Add<UnityEngine.Rendering.Universal.Tonemapping>(true);
+            // enum в URP 17 называется TonemappingMode (не Tonemapper, как
+            // в доках URP 7-14) — CS0234 на первом билде плана Б
+            tm.mode.value = UnityEngine.Rendering.Universal.TonemappingMode.ACES;
+            // контраст +6 и saturation +8: цвет больше не живёт в шейдерном
+            // грейте, его возвращают в пост-волume одним местом
+            var ca = prof.Add<UnityEngine.Rendering.Universal.ColorAdjustments>(true);
+            ca.contrast.value = 6f;
+            ca.saturation.value = 8f;
+            // ACES жмёт средние тона: без экспозиции кадр уходит в недодержку
+            // (кадры 19.12: берега чёрно-коричневые) — +0.35 EV
+            ca.postExposure.value = 0.35f;
             vol.sharedProfile = prof;
             Debug.Log("VMX POST volume added");
         }
 
         // планар-отражение воды (десктопный пресет): зеркальная камера
         // симметрично основной относительно плоскости воды (y=SEA), рендер
-        // в half-res RT; шейдер воды сэмплирует его по экранным координатам
-        // (keyword VmxRefl). Вода на слое 30 — отражается не сама в себя.
+        // в full-res RT (half-res давал точечную сетку-алиасинг на скользящих
+        // углах — /tmp/vmx-critic.png, озеро в 472 м); шейдер воды сэмплирует
+        // его по экранным координатам (keyword VmxRefl). Вода на слое 30 —
+        // отражается не сама в себя.
         Camera reflCam;
         RenderTexture reflRT;
+        int reflHold;
         void BuildReflectionCam(Camera src)
         {
+            // отражение — полэкрана: зеркальная картинка всё равно смазана
+            // рябью воды, полный RT 2560x1440 на iGPU съедал кадры
+            // (PERF медиана 36 мс = 28 fps; rt=полный — строка VMX REFLECTION)
             int w = Mathf.Max(64, Screen.width / 2), h = Mathf.Max(64, Screen.height / 2);
             reflRT = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
             reflRT.hideFlags = HideFlags.DontSave;
@@ -727,6 +923,11 @@ namespace Vmx
         void UpdateReflectionCam(Camera src)
         {
             if (reflCam == null) return;
+            // RT обновляем через кадр: полный ре-рендер сцены вдвое реже.
+            // Отражение в воде смазано рябью и нормалями — частоту обновления
+            // глаз не видит; поза при этом актуальна (считается каждый кадр)
+            reflHold ^= 1;
+            reflCam.enabled = (reflHold == 0);
             Vector3 cp = src.transform.position;
             reflCam.transform.position =
                 new Vector3(cp.x, 2f * (float)World.SEA - cp.y, cp.z);
@@ -748,40 +949,47 @@ namespace Vmx
                 cam.transform.LookAt(new Vector3((float)b.x, 0, (float)b.z));
                 return;
             }
-            double fx = Math.Sin(b.yaw), fz = Math.Cos(b.yaw);
-            double gh = World.HAt(b.x, b.z) + b.yOff;
+            // Поза для рендера — интерполированная (RenderPose): сырые rb.position
+            // из FixedUpdate шли шагами 10 мс, LookAt прыгал неравными порциями
+            // (0.3–0.4° за шаг ≈ 12–16 px на 2560) — дальние горы «дёргались»
+            double px, pz, pyaw; RenderPose(out px, out pz, out pyaw);
+            double fx = Math.Sin(pyaw), fz = Math.Cos(pyaw);
+            double gh = World.HAt(px, pz) + b.yOff;
             double tx, tz, ty;
             double spd = Math.Abs(b.speed);
             bool front = camFront > 0 && !topView;
             if (Side)
             {
-                tx = b.x + Math.Cos(b.yaw) * 9; tz = b.z - Math.Sin(b.yaw) * 9; ty = gh + 2.5;
+                tx = px + Math.Cos(pyaw) * 9; tz = pz - Math.Sin(pyaw) * 9; ty = gh + 2.5;
             }
             else if (front)
             {
                 // вид спереди: камера перед байком смотрит на него — там
                 // видно 2D-лицо; зазор 6 м и высота 2.1 м над грунтом
-                tx = b.x + fx * 6.0; tz = b.z + fz * 6.0; ty = gh + 2.1;
+                tx = px + fx * 6.0; tz = pz + fz * 6.0; ty = gh + 2.1;
             }
             else
             {
                 double dist = 7.5 + Math.Min(3, spd * 0.07);
-                tx = b.x - fx * dist; tz = b.z - fz * dist; ty = gh + 3.4;
+                tx = px - fx * dist; tz = pz - fz * dist; ty = gh + 3.4;
             }
             // грядя между камерой и байком прячет байк из вида (спавн-карман:
             // камера садится на гребень, байк остаётся в лощине за ним) —
             // цель камеры поднимаем над линией обзора: выборки от камеры к
             // байку, грунт выше линии требует камеру выше него
-            double lookY = Side ? gh + 1 : gh + 1.3;
+            double lookYt = Side ? gh + 1 : front ? gh + 1.2 : gh + 1.3;
             for (int s = 1; s < 8; s++)
             {
                 double t = s / 8.0;
-                double px = tx + (b.x - tx) * t, pz = tz + (b.z - tz) * t;
-                double need = (World.HAt(px, pz) + 1.0 - lookY * t) / (1 - t);
+                double qx = tx + (px - tx) * t, qz = tz + (pz - tz) * t;
+                double need = (World.HAt(qx, qz) + 1.0 - lookYt * t) / (1 - t);
                 if (need > ty) ty = need;
             }
             if (ty > gh + 9) ty = gh + 9;
             double k = Math.Min(1, dt * (5.2 - Math.Min(2, spd * 0.05)));
+            // после телепорта (респавн) камера встаёт на место сразу — иначе
+            // полсекунды летит через карту
+            if (poseJump) { camX = tx; camY = ty; camZ = tz; }
             camX += (tx - camX) * k; camY += (ty - camY) * k; camZ += (tz - camZ) * k;
             double camH = World.HAt(camX, camZ) + 1.6;
             if (camY < camH - 2.2) camY = camH;
@@ -791,22 +999,28 @@ namespace Vmx
             // картинка не «растягивается» и не дёргается
             float fov = (float)(62 + Math.Min(10, spd * 0.3));
             if (Math.Abs(fov - cam.fieldOfView) > 0.2f) cam.fieldOfView = fov;
+            // высота цели взгляда сглажена: сырой HAt под байком качал взгляд
+            // на каждой ряби — горизонт и горы подпрыгивали
+            if (double.IsNaN(lookY)) lookY = lookYt;
+            lookY += (lookYt - lookY) * Math.Min(1, dt * 5);
             Vector3 look;
-            if (Side) look = new Vector3((float)b.x, (float)(gh + 1), (float)b.z);
-            else if (front) look = new Vector3((float)b.x, (float)(gh + 1.2), (float)b.z);
+            if (Side) look = new Vector3((float)px, (float)lookY, (float)pz);
+            else if (front) look = new Vector3((float)px, (float)lookY, (float)pz);
             // цель взгляда — на самом байке (+2.5 м вперёд): старый загляд в 5 м
-            // впереди задираал картинку в поворотах и казалось, что байк
+            // впереди задирал картинку в поворотах и казалось, что байк
             // уводит сам по себе
-            else look = new Vector3((float)(b.x + fx * 2.5), (float)(gh + 1.3), (float)(b.z + fz * 2.5));
+            else look = new Vector3((float)(px + fx * 2.5), (float)lookY, (float)(pz + fz * 2.5));
             cam.transform.LookAt(look);
             // C4: крен камеры в поворот — тот же знак, что у визуального
             // крена байка (leanVis), потолок ±2°; дрифт подмешивает сноп,
-            // подвеска (suspV) — мелкую высокочастотную вибрацию
+            // подвеска (suspV) — мелкая высокочастотная вибрация. Амплитуды
+            // урезаны (было 0.006 и 0.8): белый шум Random каждый кадр до
+            // 4.8 см качал дальние горы на каждой кочке
             float rollDeg = (float)M.Clamp(b.leanVis * 2.4, -2.4, 2.4);
             cam.transform.Rotate(new Vector3(0, 0, rollDeg), Space.Self);
             if (b.drift > 0.05)
-                Sim.shake = Math.Min(1, Sim.shake + (float)(b.drift * dt * 0.8));
-            double susShake = M.Clamp(b.suspV, 0, 8) * 0.006;
+                Sim.shake = Math.Min(1, Sim.shake + (float)(b.drift * dt * 0.35));
+            double susShake = M.Clamp(b.suspV, 0, 8) * 0.0022;
             if (susShake > 0.001)
             {
                 Vector3 p = cam.transform.position;
@@ -1135,20 +1349,134 @@ namespace Vmx
             cacheGo.AddComponent<MeshRenderer>().sharedMaterial = chunkMat;
         }
 
+        // Поза байка для РЕНДЕРА: интерполированный transform рига (физика
+        // 100 Гц, кадр 47–70 Гц). Сырые rb.position/rb.rotation из FixedUpdate
+        // шли рваными шагами 10 мс: LookAt камеры и модель дёргались с
+        // биением шаг/кадр, дальние горы «плыли» (19.12)
+        void RenderPose(out double x, out double z, out double yaw)
+        {
+            Rigidbody vr = VmxVehicle.Inst != null ? VmxVehicle.Inst.rb : null;
+            Bike b = Sim.bike;
+            if (vr != null && !b.onFoot)
+            {
+                Vector3 f = vr.transform.forward;
+                Vector3 p = vr.transform.position;
+                x = p.x; z = p.z;
+                yaw = Math.Atan2(f.x, f.z);
+            }
+            else { x = b.x; z = b.z; yaw = b.yaw; }
+        }
+
+        // насколько колесо сдвинуть по вертикали, чтобы встать на грунт под
+        // своей осью (кламп — колесо не отрывается от вилки)
+        float WheelDrop(Vector3 axle)
+        {
+            Vector3 aw = bikeGrp.TransformPoint(axle);
+            return (float)M.Clamp(World.HAt(aw.x, aw.z) + 0.35 - aw.y, -0.25, 0.25);
+        }
+
         void UpdateBikeMesh()
         {
             VmxAudio.Install();
             Bike b = Sim.bike;
-            bikeGrp.position = new Vector3((float)b.x, (float)(World.HAt(b.x, b.z) + b.yOff), (float)b.z);
-            float rx = 0, ry = (float)(b.yaw * 180 / Math.PI), rz = 0;
+            Rigidbody vr = VmxVehicle.Inst != null ? VmxVehicle.Inst.rb : null;
+            double px, pz, pyaw; RenderPose(out px, out pz, out pyaw);
+            double dtv = Math.Max(1e-3, Math.Min(0.05, Time.deltaTime));
+            // телепорт (респавн/чекпоинт): сглаживания визуала и камеры
+            // сбрасываются — иначе они летят через карту
+            poseJump = !double.IsNaN(prevPx) &&
+                       (px - prevPx) * (px - prevPx) + (pz - prevPz) * (pz - prevPz) > 36;
+            prevPx = px; prevPz = pz;
+            if (poseJump) { visY = double.NaN; lookY = double.NaN; }
+            float restY = (float)(World.HAt(px, pz) + 0.42);
+            // ---- высота и тангаж: ОДНА система отсчёта — колёса на грунте ----
+            // Раньше высота шла от рига (rbY−0.8), а тангаж — по GradAt под
+            // центром (плечо 2 м: на ряби знак скачет от шага к шагу, нос
+            // дёргался без сглаживания); колёса при этом прижимались к грунту
+            // отдельно — две несвязанные системы, «мопед едет криво косо».
+            // Теперь тангаж рамы — по линии грунта под осями колёс (HAt
+            // билинейна), высота — так, что оба колеса стоят на своей высоте,
+            // рама — на сглаженном ходе подвески. В воздухе — по ригу
+            // (парабола); переходы — сглаженным следованием, без ступеньки
+            // на взлёте/приземлении.
+            // Режима «риг лежит на боку» больше нет: он брался по полному
+            // наклону рига от вертикали (>55°) — на склоне 35° с креном рига
+            // 38° срабатывал ложно (smoke 177: нос в землю на 0.3–0.4 м, зад
+            // в воздухе на 0.7–1.0 м, дёргание тангажа до 13°/кадр). Высота
+            // и так идёт от грунта под колёсами — лежащий риг на неё не влияет
+            double sY = Math.Sin(pyaw), cY = Math.Cos(pyaw);
+            double hF = World.HAt(px + sY * 0.78, pz + cY * 0.78);
+            double hR = World.HAt(px - sY * 0.78, pz - cY * 0.78);
+            double comp = (b.sf + b.sr) * 0.5;
+            double dive = M.Clamp((b.sf - b.sr) * 1.1, -0.28, 0.28);
+            bool rideGround = !b.onFoot && !b.air;
+            double pitchT, yT;   // pitchT — рад, «нос вверх» положительно
+            // курва — отдельная составляющая тангажа (вращение вокруг заднего
+            // колеса), сглаживается своим темпом
+            double whT = rideGround ? b.whAng * 0.85 : 0;
             if (b.onFoot)
             {
-                rz = 0.16f;
-                rx = (float)(-Math.Atan(b.slopeFwd) * 0.85 * 180 / Math.PI);
+                pitchT = Math.Atan(b.slopeFwd) * 0.85;
+                yT = World.HAt(px, pz) + b.yOff;
             }
             else if (b.air)
             {
-                rx = (float)((b.flipRot + M.Clamp(-b.vy * 0.02, -0.25, 0.25)) * 180 / Math.PI);
+                // В полёте тангаж стартует со взлётного (линия колёс на отрыве)
+                // и за ~0.7 с плавно переходит на «по вертикальной скорости».
+                // Прежняя формула включалась мгновенно и роняла нос: с трамплина
+                // 30° при vy 7.5 — с 30° на 8.6° за пару кадров (smoke 178:
+                // vj 11°/кадр на отрыве). Трюк (flipRot) — сразу
+                double flight = M.Clamp(b.vy * 0.02, -0.25, 0.25);
+                pitchT = -b.flipRot + launchPitch + (flight - launchPitch) * M.Clamp(b.airT / 0.7, 0, 1);
+                yT = vr != null ? vr.transform.position.y - 0.8 : restY;
+            }
+            else
+            {
+                // угол линии колёс (нос выше, если перед выше заднего) − клевок
+                pitchT = Math.Atan2(hF - hR, 1.56) - dive;
+                yT = (hF + hR) * 0.5 + 0.15 * (b.sf + b.sr);
+            }
+            if (double.IsNaN(visY))
+            {
+                visY = yT; pitchVis = pitchT; whVis = whT; vYs = 0; prevYT = yT;
+            }
+            // Высота — сглаживание с упреждением по скорости цели. Чистое
+            // звено 1-го порядка на склоне — постоянная рампа — отстаёт на
+            // τ·v·уклон: на спуске 0.5 при 18 м/с рама шла на 0.66 м выше
+            // линии колёс, прижим не вытягивал (кламп 0.25) — переднее колесо
+            // висело 0.34 м над землёй (smoke 177, t=4.2). Упреждение
+            // τ·vS (vS — сглаженная скорость цели) снимает отставание на
+            // рампе; излом рельефа сглаживается (~0.1 с), переброс ступени
+            // ≤ 14%
+            double vT = double.IsNaN(prevYT) ? 0 : M.Clamp((yT - prevYT) / dtv, -30, 30);
+            prevYT = yT;
+            vYs += (vT - vYs) * Math.Min(1, dtv * 14);
+            visY += (yT + vYs / 14.0 - visY) * Math.Min(1, dtv * 14);
+            pitchVis += (pitchT - pitchVis) * Math.Min(1, dtv * (b.air ? 12 : 11));
+            if (rideGround) launchPitch = pitchVis;   // на земле — текущий, в полёт уходит последний
+            whVis += (whT - whVis) * Math.Min(1, dtv * 16);
+            double pitchAll = pitchVis + whVis;
+            // телеметрия дёрганья визуала (F-строка, vj=): максимум изменения
+            // за кадр — тангаж°, курс°, высота см
+            if (BotLog && !double.IsNaN(prevVp))
+            {
+                double dy = pyaw - prevVy;
+                if (dy > Math.PI) dy -= 2 * Math.PI;
+                if (dy < -Math.PI) dy += 2 * Math.PI;
+                vjP = Math.Max(vjP, Math.Abs(pitchAll - prevVp) * 57.29578);
+                vjY = Math.Max(vjY, Math.Abs(dy) * 57.29578);
+                vjH = Math.Max(vjH, Math.Abs(visY - prevVh) * 100);
+            }
+            prevVp = pitchAll; prevVy = pyaw; prevVh = visY;
+            float ry = (float)(pyaw * 180 / Math.PI), rz = 0;
+            // тангаж — сглаженный (нос вверх → отрицательный X-Euler)
+            float rx = (float)(-pitchAll * 180 / Math.PI);
+            if (b.onFoot)
+            {
+                rz = 0.16f;
+            }
+            else if (b.air)
+            {
                 rz = (float)((M.Clamp(b.whipRot, -0.8, 0.8) + b.leanVis * 0.2) * 180 / Math.PI);
             }
             else
@@ -1157,30 +1485,51 @@ namespace Vmx
                 // плюс баланс бокового склона: байк кренит в низ ската, пока не спасён
                 rz = (float)((M.Clamp(b.leanVis * 0.85, -0.9, 0.9) + b.damage * 0.05
                               + M.Clamp(b.balance, -1, 1) * 0.25) * 180 / Math.PI);
-                // курва: whAng — реальный тангаж рига вокруг заднего колеса,
-                // визуал повторяет его (раньше здесь был трекер b.wheelie
-                // 0..0.42 — на 60° тангажа рисовал лишь ~12°, курва не читалась)
-                rx = (float)((-Math.Atan(b.slopeFwd) * 0.85 - b.whAng * 0.85 + M.Clamp((b.sf - b.sr) * 1.1, -0.28, 0.28)) * 180 / Math.PI);
             }
             // курва: вращать визуал вокруг заднего колеса (как физический риг),
-            // иначе при тангаже заднее колесо уходит под землю вокруг центра
-            Vector3 pos0 = bikeGrp.position;
-            bikeGrp.rotation = Quaternion.Euler(rx, ry, rz);
-            if (!b.air && b.whAng > 0.01f)
+            // иначе при тангаже заднее колесо уходит под землю вокруг центра.
+            // Вращение — ОТНОСИТЕЛЬНО позы без курвы (rot0): прежний сдвиг
+            // считался от невернутой позы и на склоне задирал всё сразу ещё
+            // на 0.78·sin(наклон склона) — заднее колесо висело над землёй
+            Quaternion rot = Quaternion.Euler(rx, ry, rz);
+            Quaternion rot0 = Quaternion.Euler((float)(-pitchVis * 180 / Math.PI), ry, rz);
+            bikeGrp.rotation = rot;
+            Vector3 pos = new Vector3((float)px, (float)visY, (float)pz);
+            if (whVis > 0.002)
             {
                 Vector3 pl = new Vector3(0f, 0f, -0.78f);   // заднее колесо, локально
-                bikeGrp.position = pos0 + Quaternion.Euler(0, ry, 0) * pl - bikeGrp.rotation * pl;
+                pos += rot0 * pl - rot * pl;
             }
-            double comp = (b.sf + b.sr) * 0.5;
+            bikeGrp.position = pos;
             bikeFrame.localPosition = new Vector3(0, (float)(-comp * 0.9), 0);
             bikeFrame.localRotation = Quaternion.Euler((float)(M.Clamp((b.sf - b.sr) * 1.1, -0.26, 0.26) * 180 / Math.PI), 0, 0);
-            // колёса: меши теперь с центром в начале координат — ставим их
-            // на оси (±0.78 по z, y=0.35) с ходом подвески и крутим от скорости
-            frontWheel.localPosition = new Vector3(0, (float)(0.35 - b.sf * 0.3), 0.78f);
-            rearWheel.localPosition = new Vector3(0, (float)(0.35 - b.sr * 0.3), -0.78f);
+            // Колёса стоят на грунте под своей осью — строго по вертикали (XZ
+            // на оси рамы; хит луча на крене уходит вбок до 0.8 м — «колёса
+            // уезжают в стороны»). Рама построена по линии колёс, так что
+            // невязка мала — остаток хода подвески и микрорельеф; кламп
+            // ±0.25 м: колесо не отрывается от вилки. На курве переднее колесо
+            // поднято намеренно — его не прижимаем. В полёте / пешком —
+            // посадка на осях с ходом подвески
+            Vector3 axleF = new Vector3(0, (float)(0.35 - b.sf * 0.3), 0.78f);
+            Vector3 axleR = new Vector3(0, (float)(0.35 - b.sr * 0.3), -0.78f);
+            frontWheel.localPosition = axleF;
+            rearWheel.localPosition = axleR;
+            if (rideGround)
+            {
+                Quaternion gi = Quaternion.Inverse(bikeGrp.rotation);
+                if (b.whAng < 0.05)
+                    frontWheel.localPosition = axleF + gi * new Vector3(0, WheelDrop(axleF), 0);
+                rearWheel.localPosition = axleR + gi * new Vector3(0, WheelDrop(axleR), 0);
+            }
             // пробуксовка: на пробуксовке колесо крутится быстрее земли
             wheelSpin += (b.speed + 6 * b.slip) * Time.deltaTime / 0.35;
-            VmxAudio.UpdateEngine(b.speed, b.slip, Sim.CurGas(), b.x, World.HAt(b.x, b.z) + 0.8, b.z);
+            // нота мотора — от оборотов (пешком — холостые), а не от скорости:
+            // прежняя связь давала монотонный гул без передач с рывками от
+            // пробуксовки и газа (жалоба «звук говно»)
+            VmxVehicle vehS = VmxVehicle.Inst;
+            if (vehS != null)
+                VmxAudio.UpdateEngine(b.onFoot ? 900 : vehS.Rpm, b.onFoot ? 0 : vehS.Throttle, b.onFoot ? 0 : b.slip,
+                                      !b.onFoot && vehS.Limiter, b.x, World.HAt(b.x, b.z) + 0.8, b.z);
             Quaternion wr = Quaternion.Euler((float)(wheelSpin * 57.29578), 0, 0);
             frontWheel.localRotation = wr;
             rearWheel.localRotation = wr;
@@ -1451,6 +1800,23 @@ namespace Vmx
                 y += fs + 30;
                 // fps в HUD: в браузере иначе не измерить (консоли IAB не вижу)
                 HudLabel(new Rect(10, y, 700, fs + 26), "fps " + (1.0 / UnityEngine.Time.unscaledDeltaTime).ToString("F0"));
+                // итер. 5: dbg=1 — панель телеметрии физики (ТЗ п.7): обороты,
+                // передача, пробуксовка, ход подвески перед/зад, класс покрытия,
+                // контакт, продольная сила, силы подвески, крен/тангаж
+                y += fs + 30;
+                if (DbgOvl && VmxVehicle.Inst != null)
+                {
+                    VmxVehicle v = VmxVehicle.Inst;
+                    HudLabel(new Rect(10, y, 2600, fs + 26),
+                        "rpm=" + v.dbgRpm.ToString("F0") + " g=" + ((int)v.dbgGear).ToString() +
+                        " slip=" + v.dbgSlip.ToString("F2") +
+                        " tr=" + v.dbgTravelF.ToString("F2") + "/" + v.dbgTravelR.ToString("F2") +
+                        " surf=" + (v.dbgSurf >= 0 && v.dbgSurf < World.SURF_NAME.Length ? World.SURF_NAME[v.dbgSurf] : "—") +
+                        " grnd=" + (v.dbgGrounded ? 1 : 0) +
+                        " longF=" + v.dbgLongF.ToString("F0") +
+                        " susp=" + v.dbgSuspFF.ToString("F0") + "/" + v.dbgSuspRF.ToString("F0") +
+                        " roll=" + v.dbgRoll.ToString("F0") + " pitch=" + v.dbgPitch.ToString("F0"));
+                }
                 // переключение вида: кнопка внизу слева (вид спереди — там
                 // видно 2D-лицо байкера с фото). GUI.Button в WebGL рисует
                 // подпись встроенным шрифтом без кириллицы — оставались одни
@@ -1675,5 +2041,16 @@ namespace Vmx
             foreach (string r in rows) L.AppendLine(r);
             Debug.Log("WORLDDUMP\n" + L.ToString());
         }
+    }
+
+    // Вызовы JS страницы в WebGL (Assets/Plugins/VmxOverlay.jslib)
+    public static class VmxWeb
+    {
+#if UNITY_WEBGL
+        [System.Runtime.InteropServices.DllImport("__Internal")]
+        public static extern void VmxOverlayHide();
+#else
+        public static void VmxOverlayHide() { }
+#endif
     }
 }

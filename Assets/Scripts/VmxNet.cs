@@ -217,6 +217,8 @@ namespace Vmx
                 {
                     NetStartMsg sm = JsonUtility.FromJson<NetStartMsg>(m);
                     RaceStarted = true;
+                    // вторая гонка в том же зале: финиш не уходит, а старые итоги висят
+                    finishSent = false; OverRes = null;
                     Debug.Log("NET START seed=" + sm.seed + " local=" + VmxGame.Seed);
                     if (sm.seed != VmxGame.Seed)
                     {
@@ -250,7 +252,13 @@ namespace Vmx
                     Ghost g;
                     if (ghosts.TryGetValue(lm2.id, out g))
                     {
-                        if (g.go != null) UnityEngine.Object.Destroy(g.go);
+                        if (g.go != null)
+                        {
+                            // меш призрака создан под него (ToMesh) — вместе с объектом
+                            MeshFilter gmf = g.go.GetComponent<MeshFilter>();
+                            if (gmf != null && gmf.sharedMesh != null) UnityEngine.Object.Destroy(gmf.sharedMesh);
+                            UnityEngine.Object.Destroy(g.go);
+                        }
                         ghosts.Remove(lm2.id);
                     }
                 }
