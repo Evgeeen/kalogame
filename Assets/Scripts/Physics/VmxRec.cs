@@ -1,9 +1,13 @@
 // rec=/путь.csv — запись сессии игрока (нажатия + состояние, одна строка на
-// кадр Update после ReadInput/drill, до потребления физикой). replay=/путь.csv —
-// воспроизведение той же сессии headless-ботом: pk/bk кормятся из файла на том
-// же кадре. Физика детерминирована на одной машине (VmxPlayTest: 20/20 одинаковых
-// прогонов), поэтому записанная траектория повторяется — сломанный у игрока
-// момент становится повторяемым тестом: телеметрия реплея + diff траекторий.
+// ФИКС-ШАГ физики, 100 Гц, до потребления физикой). replay=/путь.csv —
+// воспроизведение той же сессии: pk/bk кормятся из файла на том же фикс-шаге.
+// Привязка именно к фикс-шагу, а не к кадру Update: физика мопеда живёт на
+// нативном фикс-шаге Unity (часы реального времени), а темп кадров между
+// прогонами разный — выравнивание по кадрам давало реплею дивергенцию
+// divMax 333 м против записи (тест rec→replay, билд r2o). Физика детерминирована
+// на одной машине (VmxPlayTest: 20/20 одинаковых прогонов), поэтому записанная
+// траектория повторяется — сломанный у игрока момент становится повторяемым
+// тестом: телеметрия реплея + diff траекторий.
 using System;
 using System.Globalization;
 using System.IO;
@@ -31,6 +35,10 @@ namespace Vmx
             "gasB,brakeB,steerB,leanB,wshiftB";
 
         public static bool Active { get { return RecPath.Length > 0 || ReplayPath.Length > 0; } }
+        // MCP-мост (/rec): счётчик кадров записи и расхождение реплея с записью, м
+        public static int Frames { get { return idx; } }
+        public static double DivMax { get { return divMax; } }
+        public static bool Recording { get { return RecPath.Length > 0; } }
 
         // первый Step в play: открыть файл записи / прочитать файл реплея
         static void Begin()
@@ -91,10 +99,13 @@ namespace Vmx
             w.Write(F(pk.weightF)); w.Write(','); w.Write(F(pk.weightB)); w.Write(',');
             w.Write(F(pk.jump)); w.Write(','); w.Write(F(pk.stand)); w.Write(',');
             w.Write(F(gu)); w.Write(','); w.Write(F(gd)); w.Write(',');
-            w.Write(pk.touchSteer.ToString("F3", IC)); w.Write(',');
+            // аналоговые входы — round-trip "R", не F3: бот даёт steer/lean
+            // непрерывно, округление до 0.001 на кадре даёт хаотическому
+            // дрейфу байка ничтожный на вид толчок (реплей-тест: divMax 333 м)
+            w.Write(pk.touchSteer.ToString("R", IC)); w.Write(',');
             w.Write(F(bk.gas)); w.Write(','); w.Write(F(bk.brake)); w.Write(',');
-            w.Write(bk.steer.ToString("F3", IC)); w.Write(',');
-            w.Write(bk.lean.ToString("F3", IC)); w.Write(',');
+            w.Write(bk.steer.ToString("R", IC)); w.Write(',');
+            w.Write(bk.lean.ToString("R", IC)); w.Write(',');
             w.Write(F(bk.wshift != 0)); w.Write('\n');
             idx++;
             flushT += dt;
@@ -104,7 +115,12 @@ namespace Vmx
         static void Replay(Bike b)
         {
             PlayerKeys pk = Sim.pk; BotKeys bk = Sim.bk;
-            if (rp == null || idx >= rp.Length)
+            // rp[0] — заголовок CSV: данные шага k лежат в rp[k+1]. Старый
+            // вариант брал rp[idx] и сдвигал входы на шаг (вход шага 0 записи
+            // не применялся никогда) — реплей расходился с записью с 2-го
+            // фикс-шага (rpm 847 против 901 на шаге 1)
+            int li = idx + 1;
+            if (rp == null || li >= rp.Length)
             {
                 Debug.Log("REPLAY DONE idx=" + idx + " divMax=" + divMax.ToString("F2", IC) + " м");
                 Application.Quit();
@@ -112,9 +128,8 @@ namespace Vmx
             }
             // бот молчит: руль только из записи
             bk.gas = bk.brake = false; bk.steer = 0; bk.lean = 0; bk.wshift = 0;
-            if (idx > 0)   // idx==0: хедер
             {
-                string[] c = rp[idx].Split(SEP, StringSplitOptions.None);
+                string[] c = rp[li].Split(SEP, StringSplitOptions.None);
                 if (c.Length < 25) { Debug.Log("REPLAY битая строка idx=" + idx); Application.Quit(); return; }
                 pk.gas = c[7] != "0"; pk.brake = c[8] != "0";
                 pk.steerL = c[9] != "0"; pk.steerR = c[10] != "0";
@@ -137,7 +152,6 @@ namespace Vmx
                               ") против (" + b.x.ToString("F1", IC) + "," + b.z.ToString("F1", IC) + ") d=" + d.ToString("F2", IC));
                 }
             }
-            else { pk.jump = pk.gearUp = pk.gearDown = false; }
             idx++;
         }
 

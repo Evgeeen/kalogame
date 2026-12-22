@@ -3,7 +3,9 @@
 // пишет METRIC/RESULT-строки с измеренными величинами и вердиктом гейта.
 //
 //   drill=1 песок 0→50 км/ч       гейт: t50 <= 8 с
-//   drill=2 топ-скорость, 60 с    гейт: 130–145 км/ч
+//   drill=2 топ-скорость, 60 с    гейт: 128-150 км/ч (R2-7: текст
+//                                 синхронизирован с кодом; без 600-м
+//                                 прямой — вердикт «НЕТ ПРЯМОЙ»)
 //   drill=3 сброс с 4 м + приземление  гейт: отскоков <= 1
 //   drill=4 вход в воду           гейт: чистое замедление/респавн, без зависания
 //   drill=5 дрифт на траве        замер (drift, slip, угловая)
@@ -130,7 +132,7 @@ namespace Vmx
                 Vector3 p = VmxVehicle.Inst.rb.position;
                 p.y += (float)height;
                 VmxVehicle.Inst.rb.position = p;
-                VmxVehicle.Inst.rb.velocity = Vector3.zero;
+                VmxVehicle.Inst.rb.linearVelocity = Vector3.zero;
             }
             Debug.Log("DRILL put " + (found ? World.SURF_NAME[surf] : "(точка не найдена — стою на месте)") +
                       " at " + x.ToString("F0") + "," + z.ToString("F0") +
@@ -474,7 +476,7 @@ namespace Vmx
                     {
                         touches++;
                         Debug.Log("METRIC drill3 touch=" + touches +
-                                  " vImpactY=" + (VmxVehicle.Inst != null ? VmxVehicle.Inst.rb.velocity.y.ToString("F2") : "?") +
+                                  " vImpactY=" + (VmxVehicle.Inst != null ? VmxVehicle.Inst.rb.linearVelocity.y.ToString("F2") : "?") +
                                   " t=" + t.ToString("F2"));
                         if (touches >= 2 || t > 12)
                         {

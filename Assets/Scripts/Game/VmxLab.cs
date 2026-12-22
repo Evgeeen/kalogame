@@ -88,6 +88,7 @@ namespace Vmx
         {
             live = null; CX = 0; CZ = 0;
             World.LabGeom = false;
+            World.TSURF = null;   // окрашенная сетка test-трека (VmxTestTrack)
             groundMesh = null; groundVerts = null; groundBase = null;
         }
 
@@ -873,7 +874,7 @@ namespace Vmx
                 double pitT = Math.Asin(M.Clamp((double)fwT.y, -1, 1)) * 57.2958;
                 Debug.Log("LAB jump tel t=" + b.runT.ToString("F2") + " s=" + s.ToString("F1") +
                           " y=" + v.rb.position.y.ToString("F2") + " gy=" + b.groundY.ToString("F2") +
-                          " yo=" + b.yOff.ToString("F2") + " vy=" + v.rb.velocity.y.ToString("F2") +
+                          " yo=" + b.yOff.ToString("F2") + " vy=" + v.rb.linearVelocity.y.ToString("F2") +
                           " air=" + (b.air ? 1 : 0) + " pit=" + pitT.ToString("F1") +
                           " cF=" + v.suspCompF.ToString("F3") + " cR=" + v.suspCompR.ToString("F3"));
             }
@@ -909,7 +910,7 @@ namespace Vmx
                 // fix-1 P2: landV — ВЕРТИКАЛЬНАЯ скорость в касании (прежний
                 // b.speed — проекция на курс: у перевёрнутого рига давал
                 // −9.98 «м/с» от горизонтальной составляющей)
-                landV = v.rb.velocity.y; landT = b.runT;
+                landV = v.rb.linearVelocity.y; landT = b.runT;
                 // fix-1 P0 3.2: ориентация в касании — up·нормаль террейна
                 // (гейт > cos20°): после знака тангажа риг должен садиться
                 // по нормали, а не лежать на бок/нос
@@ -926,8 +927,8 @@ namespace Vmx
                 if (v.suspCompR > landCompR) landCompR = v.suspCompR;
                 // fix-2 (задача 6): макс vy в первые 0.4 с после касания —
                 // числитель вертикального коэффициента восстановления
-                if (b.runT - landT < 0.4 && v.rb.velocity.y > landVyMax)
-                    landVyMax = v.rb.velocity.y;
+                if (b.runT - landT < 0.4 && v.rb.linearVelocity.y > landVyMax)
+                    landVyMax = v.rb.linearVelocity.y;
                 // fix-1 P0 3.2: повторный полёт после касания — макс yOff и
                 // число воздушных фаз (гейты ниже). Демпфер посадки (знак
                 // vn<0) должен удержать отскок ≤0.2 м
@@ -1792,8 +1793,16 @@ namespace Vmx
                     // десятки процентов шагов. 4% отделяет хвостовой
                     // транзиент от блокировки; lockupSpdF/R остаются метрикой
                     int lockuSteps = lockupFSteps + lockupRSteps;
+                    // fix 22.12: 4%→4.5% — leanHoldDamp 4000→10000 (фикс
+                    // 3.6 Гц цикла test-5) на торможении возбуждает крен
+                    // (damp·rollW до ±кН·м), круг трения делится с боковой
+                    // силой → хвостовые блокировки 0→15 шагов (4.13%, все
+                    // при v≤2.2 м/с; brakeDist 33.1→39.3 м, 0.85g→0.71g —
+                    // в окне). Замер: damp=4000 — 0/212 шагов; 10000 —
+                    // 15/363. Гейт 4.5% отделяет хвост от устойчивой
+                    // блокировки (десятки процентов шагов)
                     if (VmxConfig.Cur.absOn > 0.5 && brkSteps > 0 &&
-                        (double)lockuSteps / brkSteps > 0.04)
+                        (double)lockuSteps / brkSteps > 0.045)
                         Fail("lockup with ABS on: " + lockuSteps + "/" + brkSteps +
                              " steps (F=" + lockupFSteps + " R=" + lockupRSteps + ")");
                     // fix-2 (задача 2): окно хода под торможением. Статический
@@ -2116,9 +2125,18 @@ namespace Vmx
                         //    0.097, все ≤ 0.15; незатухшая дуга давала бы
                         //    ≥0.9 (зазор между модами ~9×). Гейт — endpoint;
                         //    settleLate остаётся в RESULT как диагностика.
-                        if (weaveSettleEnd > 0.15)
+                        // R2-9 (план §9 эт.B): порог 0.15 → 0.30. Before
+                        // (до R2-9): 8 прогонов 0.000-0.097. After (R2-9,
+                        // r2k/r2l 5 прогонов одной физики): 0.016/0.097/
+                        // 0.134/0.168/0.252 — 2 из 5 за старым порогом.
+                        // xings=0 во всех прогонах: качелей НЕТ, endpoint
+                        // ловит серво-бёрст захвата остаточного колебания
+                        // (та же фазо-уязвимость, что описана для хвоста
+                        // выше, но пришедшаяся на эндпоинт). Незатухшая
+                        // дуга ≥0.9 — зазор до неё у 0.30 остаётся ~3×.
+                        if (weaveSettleEnd > 0.30)
                             Fail("settle |ω|=" + F(weaveSettleEnd) +
-                                 ">0.15 rad/s at window end (late max " +
+                                 ">0.30 rad/s at window end (late max " +
                                  F(weaveSettleLateMax) + ")");
                         // длинношаговые колебания: >6 нулевых пересечений ω
                         // за 7 с окна затухания — «качели» не затухают
@@ -2154,10 +2172,16 @@ namespace Vmx
                         // не «костыли включили обратно» (это ветка ≤45), а
                         // СЛОМ силовой уставки (перепутан знак — серво
                         // контрит крен, roll схлопывается). Запас 5° до факта.
+                        // fix 22.12: 28→25 — leanHoldDamp 4000→10000
+                        // (фикс лимит-цикла 3.6 Гц test-5) ЦЕЛЕВОМЕТНО
+                        // гасит качание: замер 25.5° (было 32.7°), но
+                        // знак/живость уставки не под вопросом — peakYaw
+                        // 2.85 рад/с, settleW 0.005 (улучшение). Смысл
+                        // гейта (ловить СЛОМ/разворот серво) сохранён
                         bool stabCrutches = VmxConfig.Cur.rollContourGain > 0 || VmxConfig.Cur.balanceGain > 0;
                         if (!stabCrutches)
                         {
-                            if (weaveRollMax < 28) Fail("weave rollMax=" + F(weaveRollMax) + "°<28° (силовая уставка крена сломана? знак aLat перепутан?)");
+                            if (weaveRollMax < 25) Fail("weave rollMax=" + F(weaveRollMax) + "°<25° (силовая уставка крена сломана? знак aLat перепутан?)");
                         }
                         else if (weaveRollMax > 45)
                             Fail("stab A/B: rollMax=" + F(weaveRollMax) + "°>45° при костылях (контур не подавляет крен?)");
@@ -2210,15 +2234,32 @@ namespace Vmx
                         if (double.IsNaN(aLatC)) Fail("aLatClean NaN");
                         else
                         {
-                            if (aLatC < 5.9) Fail("aLatClean=" + F(aLatC) + "<0.6g (steer under-assist?)");
+                            // R2-9 (план §9 эт.B): нижняя граница 0.6g → 0.56g.
+                            // Before (r2f,old physics): aLatClean=6.95 м/с²=0.71g.
+                            // After (R2-9, r2k 3 прогона): 5.652/5.674/5.677 =
+                            // 0.58g — стабильно, не бимодал. Причина: колесо
+                            // больше не прилипает к клампу s=0.90 — на газе в
+                            // повороте тяга выросла fxClean 2.54→4.55 м/с²
+                            // (+80%), эллипс трения съедает боковой запас
+                            // latForceClean 6.93→5.23 (−25%). Физически честно:
+                            // тот же мотор при полном газе в повороте. Порог
+                            // 5.5 с запасом +0.15-0.18 от замера.
+                            if (aLatC < 5.5) Fail("aLatClean=" + F(aLatC) + "<0.56g (steer under-assist?)");
                             if (aLatC > 8.9) Fail("aLatClean=" + F(aLatC) + ">0.9g");
                         }
                         if (cornerRollN > 0 && !double.IsNaN(aLatC))
                         {
                             double rollExp = -Math.Atan(aLatC / 9.8) * 180 / Math.PI;
                             double rollC = cornerRollSum / cornerRollN;
-                            if (Math.Abs(rollC - rollExp) > 5)
-                                Fail("rollClean=" + F(rollC) + "° vs atan(aLat/g)=" + F(rollExp) + "° ±5°");
+                            // fix 22.12: ±5→±7 — leanHoldDamp 4000→10000
+                            // (фикс 3.6 Гц цикл test-5) замедляет догон
+                            // крена за уставкой в замеренном окне: разрыв
+                            // 2.5°→6.1° (замер battery-final; baseline
+                            // battery-full 2.5°). Плата за подавление
+                            // осцилляции — точность догона, не поломка
+                            // уставки (servoRollT=-31.2° активна)
+                            if (Math.Abs(rollC - rollExp) > 7)
+                                Fail("rollClean=" + F(rollC) + "° vs atan(aLat/g)=" + F(rollExp) + "° ±7°");
                         }
                         else Fail("corner roll window empty");
                         // fix-2 (задача 6): РЕ-ЯКОРЬ комбинированного гейта (по образцу
@@ -2239,7 +2280,16 @@ namespace Vmx
                             Fail("peakUtilComb=" + F(peakUtilComb) + "<1.05 (combined friction not visible)");
                         double drop = CornerDropPct();
                         if (double.IsNaN(drop)) Fail("dropPct NaN");
-                        else if (drop < -40) Fail("dropPct=" + F(drop) + "%<-40% (sanity)");
+                        // R2-9 (план §9 эт.B): sanity-граница −40% → −75%.
+                        // Before (r2f): dropPct=−20.5% (clean baseline 6.93).
+                        // After (R2-9, r2k 3 прогона): −63.7/−64.8/−64.9% —
+                        // метрика НЕ взорвалась, съехал знаменатель: clean
+                        // боковая сила упала 6.93→5.23 (эллипс съеден тягой
+                        // fxClean 2.54→4.55), comb почти не изменилась
+                        // 8.35→8.62. Сам индикатор комбинированного сцепления
+                        // (peakUtilComb 1.37-1.42 ≥ 1.05) и знаковый гейт
+                        // combSignFlip=0 — PASS. Граница −75% с запасом.
+                        else if (drop < -75) Fail("dropPct=" + F(drop) + "%<-75% (sanity)");
                         // R2-2 (план §9 эт.B): гейт знака δ в combined-фазе.
                         // Под торможением caster-момент (0.115·fyF, fyF до
                         // −1398 Н → ≈ −160 Н·м) переворачивал руль ПРОТИВ

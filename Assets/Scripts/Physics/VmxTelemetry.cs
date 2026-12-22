@@ -21,6 +21,9 @@ namespace Vmx
         static int rowCount;
         static double flushT;
         static string path;
+        // номер физического шага в текущем прогоне (колонка step) —
+        // сбрасывается Reset (новый вход в Play) и Init (новый файл)
+        static int stepN;
 
         // Этап 3а: колонки колёс добавлены В КОНЦЕ заголовка (первые 28
         // не переставлены — старые потребители CSV не ломается).
@@ -51,7 +54,12 @@ namespace Vmx
             // В КОНЦЕ (62-63); loadF/loadR (21-22) клампятся и в транзиентах
             // врут (corner: 0.85 при реальном ~1.1) — анализ на raw
             "rutDepthF,rutDepthR,sinkage,wetness," +
-            "loadFraw,loadRraw";
+            "loadFraw,loadRraw," +
+            // PhysicsTestTrack (этап 4 ТЗ): номер физического шага (100 Гц —
+            // синхронизация с input-таймлайнами тестов), команды руля/крена
+            // (до серво/шины — входы контроллера), крен/тангаж риг в градусах
+            // (из dbg-полей VmxVehicle, те же что HUD) — В КОНЦЕ (64-68)
+            "step,inSteer,inLean,rollDeg,pitchDeg";
 
         public static void Init(string teleout)
         {
@@ -67,6 +75,7 @@ namespace Vmx
                 w.Flush();
                 Enabled = true;
                 rowCount = 0;
+                stepN = 0;
                 flushT = 0;
                 Debug.Log("TELE -> " + path);
             }
@@ -160,6 +169,13 @@ namespace Vmx
             // R2-5 (план §9 эт.C): неограниченные доли веса на колёсах
             A(b.loadFraw);
             A(b.loadRraw);
+            // PhysicsTestTrack: номер физического шага + команды руля/крена
+            // (до серво/шин) + крен/тангаж риг (deg — как HUD/dbg)
+            Ai(++stepN);
+            A(Sim.CurSteer());
+            A(Sim.CurLean());
+            A(v.dbgRoll);
+            A(v.dbgPitch);
             sb.Length = sb.Length - 1;   // убрать запятую после последнего поля
             w.Write(sb.ToString());
             w.Write('\n');
@@ -196,6 +212,7 @@ namespace Vmx
             Enabled = false;
             sb.Clear();
             rowCount = 0;
+            stepN = 0;
             flushT = 0;
             path = null;
         }

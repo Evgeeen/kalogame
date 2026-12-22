@@ -92,6 +92,15 @@ namespace Vmx
         // surfaces не меняются (визуал/сплэт/миникарта как в 4б).
         public static bool LabGeom;
 
+        // PhysicsTestTrack (hash test=NN): окрашенная сетка поверхностей на
+        // ячейках HG (классы GRASS..LOOSE). Если TSURF != null — SurfFromH
+        // возвращает окрашенный класс (nearest по ячейке) вместо классификации
+        // по рельефу: тестовому треку нужны гарантированные DIRT-полосы и
+        // локальные пятна (SAND для потери сцепления) независимо от того,
+        // что скажут дюны/карьер/влажность. Ставит VmxTestTrack.BuildPolygon,
+        // снимает VmxLab.ResetStatics (как LabGeom).
+        public static float[] TSURF;
+
         // Постройки мира — всё детерминировано
         public static List<FeatureBox> RHY = new List<FeatureBox>();
         public static List<FeatureBox> WHO = new List<FeatureBox>();
@@ -1366,6 +1375,14 @@ namespace Vmx
         }
         public static int SurfFromH(double x, double z, double h, double sl)
         {
+            // PhysicsTestTrack: окрашенная сетка главнее классификации по
+            // рельефу (см. объявление TSURF) — nearest по ячейке HG
+            if (TSURF != null)
+            {
+                int ix = M.ClampI((int)Math.Floor((x + HALF) / CELL), 0, N - 1);
+                int iz = M.ClampI((int)Math.Floor((z + HALF) / CELL), 0, N - 1);
+                return M.ClampI((int)TSURF[iz * N + ix], 0, LOOSE);
+            }
             if (h < SEA + 0.05) return WATER;
             // тропа 10 м вдоль скрытой колеи: расстояние до трека из
             // предрасчитанного поля TRKD (bilinear, как HAt); до BuildGrid

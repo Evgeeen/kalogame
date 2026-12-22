@@ -242,8 +242,26 @@ namespace Vmx
         {
             Bike b = Sim.bike;
             if (Sim.state != "play") { SyncBike(); return; }
+            // rec/replay: таймлайн привязан к фикс-шагу (см. шапку VmxRec.cs) —
+            // входы выставляются/пишутся до чтения Sim.Cur* в этом же шаге
+            if (VmxRec.Active) VmxRec.Step(Time.fixedDeltaTime);
             double dt = Time.fixedDeltaTime;
-            if (b.onFoot) { WalkStep(b, dt); SyncBike(); VmxTelemetry.Sample(); return; }
+            if (b.onFoot)
+            {
+                // fix 22.12: детект «застрял» ПЕШКОМ. Раньше проверка жила
+                // только в ветке верхом (ниже), а WalkStep обнулял stuckT
+                // каждый шаг — райдер, упавший в дюнах, крутился на месте
+                // вечно (замер 22.12: бот onFoot=True 100+ с, sp −2,
+                // gas=False — портage-логика без газа при |dWb|≥1.2; в
+                // windowed-записи байк стоял 0 км/с до конца сессии).
+                // Тот же порог: 8 с без сдвига >4 м → респаун
+                double wdx2 = b.x - b.stuckX, wdz2 = b.z - b.stuckZ;
+                if (wdx2 * wdx2 + wdz2 * wdz2 < 16) b.stuckT += dt;
+                else { b.stuckX = b.x; b.stuckZ = b.z; b.stuckT = 0; }
+                WalkStep(b, dt); SyncBike(); VmxTelemetry.Sample();
+                if (b.stuckT > 8 && !nearWB(b)) Sim.Respawn("ЗАСТРЯЛ");
+                return;
+            }
             if (rb.isKinematic) rb.isKinematic = false;
 
             bool gas = Sim.CurGas(), brake = Sim.CurBrake();
@@ -917,12 +935,20 @@ namespace Vmx
                 rb.AddForce(-hv2 * (float)(VmxConfig.Cur.airDrag * airV));
             // зарывание в песок (коррекция 19.12, п.8): постоянная сила
             // 0.45·slip·m·g против движения — колесо захлёбывается, а не
-            // скорость-пропорциональное торможение
+            // скорость-пропорциональное торможение.
+            // fix 22.12: скорость-масштабируемый рант sm/2. Без него
+            // постоянная сила (≈408 Н при m=185, slip≥0.5) ПРЕВЫШАЕТ тягу
+            // на песке (≈235 Н) — с места при буксующем колесе байк не
+            // едет: мёртвая точка, лимитный цикл v≈0.05 (замер test-8
+            // r3/r4: gas=1, wheelRω=8.7 рад/с, slipR=0.90, v=0.0-0.1 —
+            // 3+ с без смещения). На v≥2 сила полная — поведение 19.12
+            // на скорости сохранено; на малых скоростях рытьё слабее,
+            // байк «выползает» из песка (~1 м/с)
             if (bury > 0)
             {
                 double sm = hv2.magnitude;
                 if (sm > 0.05)
-                    rb.AddForce(-hv2 / (float)sm * (float)(bury * rb.mass * 9.8));
+                    rb.AddForce(-hv2 / (float)sm * (float)(bury * rb.mass * 9.8 * M.Clamp(sm / 2.0, 0.05, 1)));
             }
             // ---- Т2: плавучесть. Если центр байка или точка контакта (конец
             // лучей подвески) ниже уреза воды World.SEA — выталкивающая сила
@@ -1200,7 +1226,10 @@ namespace Vmx
             rb.MovePosition(new Vector3((float)nx, (float)(World.HAt(nx, nz) + REST + 0.5), (float)nz));
             rb.rotation = Quaternion.Euler(0, (float)(b.yaw * 180 / Math.PI), 0);
             b.x = nx; b.z = nz;
-            b.speed = 0; b.slip = 0; b.wheelie = 0; b.airT = 0; b.stuckT = 0; b.vy = 0; b.air = false;
+            b.speed = 0; b.slip = 0; b.wheelie = 0; b.airT = 0; b.vy = 0; b.air = false;
+            // fix 22.12: stuckT здесь НЕ обнуляется — счётчик «застрял»
+            // ведётся в FixedUpdate (ветка onFoot и ветка верхом) по
+            // смещению от якоря; обнуление здесь гасило его каждый шаг
             b.balance = 0; b.bogT = 0; b.washT = 0; b.whAng = 0; b.whVel = 0; b.wShift = 0;
             b.drift = 0; b.suspV = 0; b.prevSpd = 0; b.aLong = 0; b.loadF = 0.45; b.loadR = 0.55;
             whF.Reset(); whR.Reset();   // пешком колёса не вращаются (этап 3а)

@@ -101,6 +101,16 @@ namespace Vmx
         static string SnapPath = "";
         static bool snapDone;
 
+        // PhysicsTestTrack (ТЗ этапа 1-3): test=NN — тестовый трек вместо
+        // основного мира + VmxTestController; overlay=1 — Physics Debug
+        // Overlay; vid=DIR&videvery=N — покадровый снимок в DIR (видео
+        // тестового заезда, склейка Tools/vmx-gif)
+        static int TestN;
+        static bool OverlayOn;
+        static string VidPath = "";
+        static int VidEvery;
+        static int vidF, vidN;
+
         // ---- миникарта ----
         Texture2D mmBase, mmShow;
         Color32[] mmPix;
@@ -272,6 +282,16 @@ namespace Vmx
             Task0 = M.ClampI(MatchInt(h, "task", 0), 0, 7);
             Sub = M.ClampI(MatchInt(h, "step", 1), 1, 60);
             ShotEvery = MatchInt(h, "shot", 0);
+            // PhysicsTestTrack: тестовый трек/оверлей/покадровое видео
+            TestN = MatchInt(h, "test", 0);
+            OverlayOn = Has(h, "overlay");
+            string vidArg = MatchStr(h, "vid");
+            if (vidArg != null)
+            {
+                VidPath = vidArg.TrimEnd('/');
+                try { System.IO.Directory.CreateDirectory(VidPath); } catch { }
+            }
+            VidEvery = M.ClampI(MatchInt(h, "videvery", 5), 1, 600);
             topView = h.Contains("top");
             if (h.Contains("front")) camFront = 1;
             int seedArg = MatchInt(h, "seed", int.MinValue);
@@ -503,9 +523,15 @@ namespace Vmx
             // прошивается высотами полигона — HAt/GradAt/SurfaceIdx работают
             // как обычно; коллайдер — меш из HAt (VmxLab.BuildCollider).
             bool lab = LabName != null;
+            bool track = TestN > 0;   // PhysicsTestTrack: трек вместо мира
             if (lab)
             {
                 VmxLab.BuildPolygon();
+                BootT("labTerrain");
+            }
+            else if (track)
+            {
+                VmxTestTrack.BuildPolygon();
                 BootT("labTerrain");
             }
             else
@@ -520,11 +546,12 @@ namespace Vmx
             // П0-1: сплэт-маска классов и альбедо классов — материал
             // настраивается до Build, но маска печётся только теперь, когда
             // HG/TRKD уже готовы (см. комментарий выше)
-            if (!lab && !VmxQuality.Fast && VmxTerrain.SplatTex == null) VmxTerrain.BakeMasks();
+            if (!lab && !track && !VmxQuality.Fast && VmxTerrain.SplatTex == null) VmxTerrain.BakeMasks();
             if (VmxTerrain.SplatTex != null) chunkMat.SetTexture("_SplatTex", VmxTerrain.SplatTex);
             if (VmxTerrain.ClsTex != null) chunkMat.SetTexture("_ClsTex", VmxTerrain.ClsTex);
             int propN = 0;
             if (lab) VmxLab.BuildCollider(chunksRoot.transform);
+            else if (track) VmxTestTrack.BuildCollider(chunksRoot.transform);
             else if (Flat)
             {
                 GameObject fg = GameObject.CreatePrimitive(PrimitiveType.Plane);
@@ -552,9 +579,9 @@ namespace Vmx
             BootT("terrain");
 
             Debug.Log("VMX MAT shader=" + chunkMat.shader.name + " color=" + chunkMat.color);
-            // в lab-режиме построек и воды нет: полигон компактный, вода ниже
+            // в lab/track-режиме построек и воды нет: полигон компактный, вода ниже
             // H0 (минимум 0.8 > SEA) — не нужна
-            if (!lab)
+            if (!lab && !track)
             {
                 Structures.Build(chunksRoot.transform, chunkMat, propHash);
                 GameObject water = Structures.BuildWater();
@@ -622,12 +649,19 @@ namespace Vmx
             // Physics Lab: сценарий стартует на готовом риге (state=play
             // ставит VmxLab.Init — игровой цикл ниже пойдёт веткой play)
             if (lab) VmxLab.Begin(LabName);
+            // PhysicsTestTrack: тест стартует на готовом риге трассы
+            if (track) VmxTestTrack.Begin(TestN);
+            // Physics Debug Overlay (hash overlay=1): камера (381) и риг (638)
+            // уже существуют
+            if (OverlayOn && cam != null) VmxDebugOverlay.Spawn(cam);
             lastReal = Time.realtimeSinceStartupAsDouble;
             readyReal = lastReal;
             ready = true;
             Debug.Log("READY terrain=1 peak=" + World.PEAK.h.ToString("F1") +
                       " pass=" + World.PASS.h.ToString("F1") + " lake=" + World.LAKEPT.h.ToString("F1"));
-            if (!lab && (TP != null || Auto || NoCard || Task0 > 0 || WorldDump || WView || DrillN > 0 || VmxRec.ReplayPath.Length > 0)) StartGame();
+            // rec= тоже стартует игру сразу: запись в play-mode ставит
+            // VmxRec.RecPath из MCP-моста (/rec start), клавиатуры в редакторе нет
+            if ((!lab && !track) && (TP != null || Auto || NoCard || Task0 > 0 || WorldDump || WView || DrillN > 0 || VmxRec.ReplayPath.Length > 0 || VmxRec.RecPath.Length > 0)) StartGame();
         }
 
         void Update()
@@ -636,6 +670,12 @@ namespace Vmx
             // физика колёс стабильна на 100 Гц: на 50 Гц контакт с сеткой земли
             // давал ударные импульсы и кувырок при первом касании
             if (Time.fixedDeltaTime > 0.011f) Time.fixedDeltaTime = 0.01f;
+            // maximumDeltaTime (по умолчанию 0.0333) обрезает аккумулятор
+            // фикс-шагов на медленных кадрах: число шагов начинало зависеть от
+            // темпа кадров, и два прогона с одним seed расходились (rec-тест:
+            // diff с t=32, replay divMax 176 м). Без обрезки последовательность
+            // фикс-шагов — чистая функция номера шага, и rec/replay детерминированы
+            if (Time.maximumDeltaTime < 1.0f) Time.maximumDeltaTime = 1.0f;
             double now = Time.realtimeSinceStartupAsDouble;
             double dt = Math.Min(0.05, now - lastReal);
             lastReal = now;
@@ -685,8 +725,9 @@ namespace Vmx
             // (он сбрасывает pk каждый кадр), дриль выставляет свои флаги
             if (DrillN > 0 && !drillStarted && Sim.state == "play") { drillStarted = true; VmxDrill.Start(DrillN); }
             if (VmxDrill.Running) VmxDrill.Step(dt);
-            // rec/replay: после ReadInput/drill (pk уже заполнен), до физики
-            if (VmxRec.Active) VmxRec.Step(dt);
+            // rec/replay живёт в VmxVehicle.FixedUpdate (таймлайн по фикс-шагам);
+            // MCP-мост: override накладывается в Sim.Cur* (VmxPhysics.ApplyHook),
+            // чтобы работать и в полигоне VmxLabScene, не только здесь
             // скриншот для ревью (hash snap=/path.png): после прогрузки мира,
             // frame 3 ещё пустой — ждём состояние play
             if (SnapPath.Length > 0 && Sim.state == "play" && !snapDone)
@@ -696,6 +737,14 @@ namespace Vmx
                 // obsolete и проект роняет билд (error CS0619, билд ph7)
                 ScreenCapture.CaptureScreenshot(SnapPath);
             }
+            // покадровое видео тестового заезда (hash vid=DIR&videvery=N):
+            // каждый N-й кадр play-режима в DIR/f00000.png — склейка в GIF
+            // Tools/vmx-gif.sh (PIL; ffmpeg на машине нет)
+            if (VidPath.Length > 0 && Sim.state == "play" && VidEvery > 0 &&
+                vidF++ % VidEvery == 0)
+                ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(VidPath,
+                    "f" + vidN.ToString("D6") + ".png"));
+            vidN++;
             // запись микса (hash wav=): с первого кадра игры
             if (WavPath.Length > 0 && Sim.state == "play") VmxWavTap.Arm();
             // Б2: интеграция частиц и billboard-меш (камера-фейсинг)
@@ -748,7 +797,7 @@ namespace Vmx
                               " rbY=" + (VmxVehicle.Inst != null ? VmxVehicle.Inst.rb.position.y.ToString("F2") : "?") +
                               " gf=" + (VmxVehicle.Inst != null && VmxVehicle.Inst.gF ? 1 : 0) +
                               " gr=" + (VmxVehicle.Inst != null && VmxVehicle.Inst.gR ? 1 : 0) +
-                              " vY=" + (VmxVehicle.Inst != null ? VmxVehicle.Inst.rb.velocity.y.ToString("F2") : "?") +
+                              " vY=" + (VmxVehicle.Inst != null ? VmxVehicle.Inst.rb.linearVelocity.y.ToString("F2") : "?") +
                               // Зазор низа визуального колеса до HAt под его
                               // осью: проверка «прижат» (~0), полёт/краш — na
                               " wf=" + (frontWheel != null && !bb.air && !bb.onFoot

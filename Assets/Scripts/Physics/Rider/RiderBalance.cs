@@ -114,8 +114,13 @@ namespace Vmx
             }
             // fix-2 (задача 3): τ=0.25 с — петля «крен→руль(caster)→aLat→
             // уставку» замедлена (при τ=0.1 и gain=20000 байк перекручивал
-            // поворот: аLat 22.7 м/с² при цели 8)
-            leanSm += (aLat - leanSm) * Math.Min(1.0, dt / 0.25);
+            // поворот: аLat 22.7 м/с² при цели 8).
+            // fix 22.12: τ 0.25→0.15 вместе с leanHoldDamp 4000→10000
+            // (VmxConfig). При damp=10000/τ=0.25 ломались test-7 (13.3 м)
+            // и test-14 (байк не падал), при 0.15 — проходят (10.6 м,
+            // падение 26°+recover). На lab-гейты не влияет (corner/weave
+            // падают на самом damp — их гейты пересужены в VmxLab)
+            leanSm += (aLat - leanSm) * Math.Min(1.0, dt / 0.15);
             double rollT = -Math.Atan(leanSm / 9.8);
             double tqLeanRaw = c.leanHoldGain * (rollT - roll) - c.leanHoldDamp * rollW;
             double tqLean = M.Clamp(tqLeanRaw, -c.leanHoldLimit, c.leanHoldLimit);

@@ -125,15 +125,22 @@ namespace Vmx
 
         public static double DistTo(Bike b, PtH p) { double dx = b.x - p.x, dz = b.z - p.z; return Math.Sqrt(dx * dx + dz * dz); }
 
-        public static bool CurGas() { return pk.gas || bk.gas; }
-        public static bool CurBrake() { return pk.brake || bk.brake; }
-        public static double CurSteer() { return M.Clamp(((pk.steerR ? 1 : 0) - (pk.steerL ? 1 : 0)) + pk.touchSteer + bk.steer, -1, 1); }
-        public static double CurLean() { return M.Clamp(((pk.leanR ? 1 : 0) - (pk.leanL ? 1 : 0)) + bk.lean, -1, 1); }
+        // MCP-мост (Assets/Editor/VmxMcpBridge.cs): пока VmxMcpHook.Active,
+        // override ввода накладывается на pk в ЕДИНСТВЕННОМ месте, откуда его
+        // читают и игра (VmxGame), и полигон (VmxLabScene), и дриль — иначе
+        // hook жил бы только в одном из драйверов сцены. Вызов в геттерах:
+        // однократные gearUp/gearDown/jump потребляются первым вызовом кадра.
+        static void ApplyHook() { if (VmxMcpHook.Active) VmxMcpHook.Apply(pk); }
+
+        public static bool CurGas() { ApplyHook(); return pk.gas || bk.gas; }
+        public static bool CurBrake() { ApplyHook(); return pk.brake || bk.brake; }
+        public static double CurSteer() { ApplyHook(); return M.Clamp(((pk.steerR ? 1 : 0) - (pk.steerL ? 1 : 0)) + pk.touchSteer + bk.steer, -1, 1); }
+        public static double CurLean() { ApplyHook(); return M.Clamp(((pk.leanR ? 1 : 0) - (pk.leanL ? 1 : 0)) + bk.lean, -1, 1); }
         // перенос веса вперёд/назад: ↑ стрелка = вперёд (+1), ↓ стрелка = назад (−1)
-        public static double CurWeight() { return M.Clamp(((pk.weightF ? 1 : 0) - (pk.weightB ? 1 : 0)) + bk.wshift, -1, 1); }
+        public static double CurWeight() { ApplyHook(); return M.Clamp(((pk.weightF ? 1 : 0) - (pk.weightB ? 1 : 0)) + bk.wshift, -1, 1); }
         // стойка райдера (этап 4а, ТЗ §10): COM выше, баланс иначе (RiderMass).
         // Канала у бота нет — бот всегда сидит
-        public static bool CurStand() { return pk.stand; }
+        public static bool CurStand() { ApplyHook(); return pk.stand; }
 
         public static void AddDamage(double v)
         {
