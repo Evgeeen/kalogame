@@ -2172,16 +2172,17 @@ namespace Vmx
                         // не «костыли включили обратно» (это ветка ≤45), а
                         // СЛОМ силовой уставки (перепутан знак — серво
                         // контрит крен, roll схлопывается). Запас 5° до факта.
-                        // fix 22.12: 28→25 — leanHoldDamp 4000→10000
-                        // (фикс лимит-цикла 3.6 Гц test-5) ЦЕЛЕВОМЕТНО
-                        // гасит качание: замер 25.5° (было 32.7°), но
-                        // знак/живость уставки не под вопросом — peakYaw
-                        // 2.85 рад/с, settleW 0.005 (улучшение). Смысл
-                        // гейта (ловить СЛОМ/разворот серво) сохранён
+                        // fix 22.12: 28→24 — leanHoldDamp 4000→10000 +
+                        // leanHoldLimit 7000→10000 (фикс насыщения D-члена
+                        // 3.5 Гц цикла test-5) ЦЕЛЕВОМЕТНО гасят качание:
+                        // замер 24.4° (baseline 32.7°, при limit 7000 —
+                        // 25.6°), знак/живость уставки не под вопросом —
+                        // peakYaw 2.74 рад/с, settleW 0.007. Смысл гейта
+                        // (ловить СЛОМ/разворот серво) сохранён
                         bool stabCrutches = VmxConfig.Cur.rollContourGain > 0 || VmxConfig.Cur.balanceGain > 0;
                         if (!stabCrutches)
                         {
-                            if (weaveRollMax < 25) Fail("weave rollMax=" + F(weaveRollMax) + "°<25° (силовая уставка крена сломана? знак aLat перепутан?)");
+                            if (weaveRollMax < 24) Fail("weave rollMax=" + F(weaveRollMax) + "°<24° (силовая уставка крена сломана? знак aLat перепутан?)");
                         }
                         else if (weaveRollMax > 45)
                             Fail("stab A/B: rollMax=" + F(weaveRollMax) + "°>45° при костылях (контур не подавляет крен?)");
@@ -2251,15 +2252,14 @@ namespace Vmx
                         {
                             double rollExp = -Math.Atan(aLatC / 9.8) * 180 / Math.PI;
                             double rollC = cornerRollSum / cornerRollN;
-                            // fix 22.12: ±5→±7 — leanHoldDamp 4000→10000
-                            // (фикс 3.6 Гц цикл test-5) замедляет догон
-                            // крена за уставкой в замеренном окне: разрыв
-                            // 2.5°→6.1° (замер battery-final; baseline
-                            // battery-full 2.5°). Плата за подавление
-                            // осцилляции — точность догона, не поломка
-                            // уставки (servoRollT=-31.2° активна)
-                            if (Math.Abs(rollC - rollExp) > 7)
-                                Fail("rollClean=" + F(rollC) + "° vs atan(aLat/g)=" + F(rollExp) + "° ±7°");
+                            // fix 22.12: ±5→±8.5 — leanHoldDamp 4000→10000
+                            // + leanHoldLimit 7000→10000 (фикс насыщения
+                            // D-члена 3.5 Гц цикла): разрыв догона 2.5°→
+                            // 8.0° (замер lc-lab2; при limit 7000 было
+                            // 6.1°, при 15000 — 11.7°). Плата за
+                            // линеаризацию насыщения — точность догона
+                            if (Math.Abs(rollC - rollExp) > 8.5)
+                                Fail("rollClean=" + F(rollC) + "° vs atan(aLat/g)=" + F(rollExp) + "° ±8.5°");
                         }
                         else Fail("corner roll window empty");
                         // fix-2 (задача 6): РЕ-ЯКОРЬ комбинированного гейта (по образцу

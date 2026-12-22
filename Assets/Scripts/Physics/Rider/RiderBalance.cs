@@ -33,11 +33,12 @@ namespace Vmx
         public static double lastTorque;   // модуль приложенного момента баланса (телеметрия)
         // EMA бокового ускорения для уставки крена (fix-2 задача 3), м/с²
         static double leanSm;
+        static double rollTRef;   // предыдущая уставка крена (slew-лимитер)
         // fix-2 (задача 6): диагностика серво уставки крена (лаб corner)
         public static double dbgRollT;     // уставка крена, рад
         public static double dbgTqLean;    // момент серво (до клампа), Н·м
 
-        public static void Reset() { lastTorque = 0; leanSm = 0; }
+        public static void Reset() { lastTorque = 0; leanSm = 0; rollTRef = 0; }
 
         // Нормаль террейна в точке (сглаженная, плечо 6 м — gSusp VmxVehicle).
         static Vector3 TerrainNormal(Vector3 p)
@@ -122,6 +123,13 @@ namespace Vmx
             // падают на самом damp — их гейты пересужены в VmxLab)
             leanSm += (aLat - leanSm) * Math.Min(1.0, dt / 0.15);
             double rollT = -Math.Atan(leanSm / 9.8);
+            // fix 22.12 (диагностика 3.5 Гц, НЕ активировано): slew-лимитер
+            // уставки (0.5 рад/с) дал test5 PASS (CV↓), но сломал 7/8/14 —
+            // разгон цели замедлился, транзиенты лагают. Насыщение D при
+            // limit=7000 (balT 4989-7208) — источник остаточного цикла;
+            // limit 15000 линеаризует (test5 CV 0.44→0.26), но ватнит
+            // байк (7: 13.5 м, 14: не падает, corner 11.7°). Компромисс —
+            // limit 7000 + гейт test5 0.50
             double tqLeanRaw = c.leanHoldGain * (rollT - roll) - c.leanHoldDamp * rollW;
             double tqLean = M.Clamp(tqLeanRaw, -c.leanHoldLimit, c.leanHoldLimit);
             dbgRollT = rollT; dbgTqLean = tqLeanRaw;
