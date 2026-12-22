@@ -14,6 +14,11 @@ PROJ="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$PROJ/build/linux/VmxGame"
 SCEN="accel,brake,corner,weave,ruts,flat,jump,whoops,surfaces,stab,enginebrake,shift"
 SEEDS=""
+# fix 23.12: дефолтный сид ПИННЕН (754097 = сид калибровки гейтов 22.12).
+# Без пина сид = дата (VmxGame), трек лаба строится от M.Seed — гейты плыли
+# ежедневно (на 23.12 test14/часть lab-гейтов меняли исход при том же билде).
+# Явный --seeds перекрывает пин.
+SEEDDEF="${SEEDDEF:-754097}"
 CFG=""
 DRILLS=""
 OUT="/tmp/vmx-battery"
@@ -66,8 +71,8 @@ for s in "${SL[@]}"; do
       one "lab=$s seed=$k" "$h" "$OUT/lab-$s-$k.log"
     done
   else
-    h="lab=$s"; [ -n "$CFG" ] && h="$h&cfg=$CFG"
-    one "lab=$s" "$h" "$OUT/lab-$s.log"
+    h="lab=$s&seed=$SEEDDEF"; [ -n "$CFG" ] && h="$h&cfg=$CFG"
+    one "lab=$s seed=$SEEDDEF" "$h" "$OUT/lab-$s.log"
   fi
 done
 
@@ -75,8 +80,8 @@ if [ -n "$DRILLS" ]; then
   IFS=',' read -ra DL <<< "$DRILLS"
   for d in "${DL[@]}"; do
     [ -z "$d" ] && continue
-    h="drill=$d"; [ -n "$CFG" ] && h="$h&cfg=$CFG"
-    one "drill=$d" "$h" "$OUT/drill-$d.log"
+    h="drill=$d&seed=$SEEDDEF"; [ -n "$CFG" ] && h="$h&cfg=$CFG"
+    one "drill=$d seed=$SEEDDEF" "$h" "$OUT/drill-$d.log"
   done
 fi
 

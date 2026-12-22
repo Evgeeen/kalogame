@@ -20,6 +20,12 @@ CFG=""
 TELE=0
 VID=0
 VEVERY=5
+# fix 23.12: сид ПИННЕН. Тестовый трек строится от M.Seed (VmxTestTrack),
+# а дефолтный сид = дата (VmxGame: Year*372+(Month+1)*31+Day) — гейты
+# калибровались на сид 22.12 (754097) и плыли ежедневно: на 23.12 test14
+# перестал ронять байк при любом yawStabDamp (fallT=-1 при k=0 и k=100).
+# Переопределение: --seed N (или SEED=... из окружения — для A/B по сидам)
+SEED="${SEED:-754097}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --tests)     TESTS="$2"; shift 2;;
@@ -30,6 +36,7 @@ while [ $# -gt 0 ]; do
     --tele)      TELE="$2"; shift 2;;
     --vid)       VID=1;     shift;;
     --videevery) VEVERY="$2"; shift 2;;
+    --seed)      SEED="$2"; shift 2;;
     *) echo "неизвестный аргумент $1" >&2; exit 2;;
   esac
 done
@@ -60,7 +67,7 @@ one() {   # one <label> <vmx-hash> <logfile>
 IFS=',' read -ra TL <<< "$TESTS"
 for t in "${TL[@]}"; do
   [ -z "$t" ] && continue
-  h="test=$t"
+  h="test=$t&seed=$SEED"
   [ -n "$CFG" ] && h="$h&cfg=$CFG"
   [ "$TELE" = "1" ] && h="$h&tele=1&teleout=$OUT/test-$t.csv"
   if [ "$VID" = "1" ]; then

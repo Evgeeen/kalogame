@@ -142,11 +142,22 @@ namespace Vmx
             // сила против боковой скорости шасси в ЦМ (ноги/тело райдера).
             // Гасит рост β после срыва (лаборатория slide: 67° за 2.5 с без
             // члена); в установившейся дуге v_lat < 1 м/с — сила пренебрежима
+            // fix 23.12: физический предел — райдер упорит ТОЛЬКО пока едет
+            // вперёд. Замер test14 (пин-сид 754097): падение t=9.37 происходит
+            // после разворота байка назад (v до −26 м/с, снос 10-16 м/с); при
+            // yawStabDamp=100 демпфер (до 1.6 кН) в этой фазе не давал упасть
+            // (fallT=−1). Ворот vLong: задний ход/боковое волочение — ноги не
+            // в райдерском положении, демпфер выключен
             if (c.yawStabDamp > 0)
             {
-                Vector3 rhFlat = Vector3.ProjectOnPlane(rb.transform.right, nrm);
-                if (rhFlat.sqrMagnitude > 1e-6f)
-                    rb.AddForce(-rhFlat.normalized * (float)(c.yawStabDamp * latVel));
+                double vLongNow = Vector3.Dot(rb.velocity, fFlat);
+                double rideGate = M.Clamp(vLongNow, 0.0, 1.0);
+                if (rideGate > 0)
+                {
+                    Vector3 rhFlat = Vector3.ProjectOnPlane(rb.transform.right, nrm);
+                    if (rhFlat.sqrMagnitude > 1e-6f)
+                        rb.AddForce(-rhFlat.normalized * (float)(c.yawStabDamp * latVel * rideGate));
+                }
             }
             lastTorque = Math.Abs(tqR) + Math.Abs(tqPitch);
         }

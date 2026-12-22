@@ -631,8 +631,11 @@ namespace Vmx
             // конфиг физики — до рига: BuildRig читает массу/ЦМ/демпфирование,
             // подвеска дальше читает VmxConfig.Cur каждый шаг
             VmxConfig.Load(CfgPath.Length > 0 ? CfgPath : null);
-            // телеметрия CSV (hash tele=1): путь teleout= или persistentDataPath
-            if (Tele) VmxTelemetry.Init(TelePath.Length > 0 ? TelePath : null);
+            // телеметрия CSV: включается hash tele=1 ИЛИ самим фактом teleout=
+            // (fix: MCP-тулы vmx_botsmoke/lab/drill/replay ставят только teleout —
+            // без этого они инициализировали телеметрию лишь при явном tele=1 и
+            // писали пустой CSV; teleout теперь самозначим)
+            if (Tele || TelePath.Length > 0) VmxTelemetry.Init(TelePath.Length > 0 ? TelePath : null);
             Sim.bike.x = World.SPAWN.x; Sim.bike.z = World.SPAWN.z;
             // нативный мопед: Rigidbody + собственный подвес на raycast-ах
             VmxVehicle.BuildRig(chunksRoot.transform);
