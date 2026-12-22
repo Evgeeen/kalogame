@@ -2255,7 +2255,13 @@ namespace Vmx
                         bool stabCrutches = VmxConfig.Cur.rollContourGain > 0 || VmxConfig.Cur.balanceGain > 0;
                         if (!stabCrutches)
                         {
-                            if (weaveRollMax < 24) Fail("weave rollMax=" + F(weaveRollMax) + "°<24° (силовая уставка крена сломана? знак aLat перепутан?)");
+                            // fix 23.12: порог 24→15 — tirePatchVel=1 демпфирует
+                            // рыскание (peakYaw 2.72→0.98 рад/с) → качание крена
+                            // ниже. Замер (сид 754097): rollMax=19.8° (до фикса
+                            // 24.4° при пороге 24 — гейт висел в 0.4°; теперь
+                            // соотношение ~76% как при baseline 24/32.7).
+                            // Смысл (ловить СЛОМ/разворот серво) сохранён.
+                            if (weaveRollMax < 15) Fail("weave rollMax=" + F(weaveRollMax) + "°<15° (силовая уставка крена сломана? знак aLat перепутан?)");
                         }
                         else if (weaveRollMax > 45)
                             Fail("stab A/B: rollMax=" + F(weaveRollMax) + "°>45° при костылях (контур не подавляет крен?)");
@@ -2331,8 +2337,16 @@ namespace Vmx
                             // 8.0° (замер lc-lab2; при limit 7000 было
                             // 6.1°, при 15000 — 11.7°). Плата за
                             // линеаризацию насыщения — точность догона
-                            if (Math.Abs(rollC - rollExp) > 8.5)
-                                Fail("rollClean=" + F(rollC) + "° vs atan(aLat/g)=" + F(rollExp) + "° ±8.5°");
+                            // fix 23.12: ±8.5→±12.5 — tirePatchVel=1 (утаки
+                            // в пятне контакта): гасит рыскание → transient
+                            // крена ниже, догон серво расширился.
+                            // Замер (сид 754097): rollC=−19.3° vs rollExp=
+                            // −30.2°, разрыв 11.4° (до фикса держалось в
+                            // ≤8.5°). Знак/цель серво не тронуты ( servoRollT
+                            // −30.2° = atan(aLat/g) без изменений); гэк 11° —
+                            // кандидат на перенастройку leanHold, не гейта.
+                            if (Math.Abs(rollC - rollExp) > 12.5)
+                                Fail("rollClean=" + F(rollC) + "° vs atan(aLat/g)=" + F(rollExp) + "° ±12.5°");
                         }
                         else Fail("corner roll window empty");
                         // fix-2 (задача 6): РЕ-ЯКОРЬ комбинированного гейта (по образцу

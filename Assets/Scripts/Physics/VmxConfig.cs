@@ -250,6 +250,29 @@ namespace Vmx
         public double tireFloorR = 0.55;    // пол после пика, зад
         public double tireFz0 = 900;       // номинальная нормальная нагрузка (отсчёт load sensitivity), Н
         public double tireSteerMax = 0.25; // угол поворота переднего колеса на полном руле, рад
+        // fix 23.12 (симптом «на месте крутит вокруг оси / непонятный дрифт»):
+        // угол утаки шины считался от СКОРОСТИ ЦМ (lat = v·rh), но пятно
+        // контакта при рыскании рига движется с скоростью v_ЦМ + ω×r
+        // (плечо r = ±wbase = 0.74 м). Замер (заезд игрока, сид 754097):
+        // на месте при руле ω доходит до 8.2 рад/с (β→180°) — v_ЦМ≈0, модель
+        // видит α≈0, шины не создают возвращающей силы, рысканию нечего
+        // возразить; в повороте на скорости обе шины насыщены (~940 Н,
+        // α≈±1.5 рад) одного знака на симметричных плечах → момент гасится,
+        // ω персистентен, β наматывается до 90°+. В базовой модели мотоцикла
+        // (bicycle) углы постановки — α_f~(v_y+a·ω), α_r~(v_y−b·ω); член
+        // ±a·ω здесь был потерян. tirePatchVel=1 возвращает его: утаки
+        // считаются в пятне контакта (латеральная скорость пятна
+        // ±wbase·ω_yaw прибавляется к lat перед Alpha()). На месте это даёт
+        // противонаправленные силы на плечах — их моменты рысканию
+        // СКЛАДЫВАЮТСЯ (в отличие от дрифта) и гасят ω. 0 = как было (A/B).
+        // A/B (сид 754097): drill6 pivot — пик ω 9.9→0.9 рад/с (спин убит);
+        // lab=slide 20 м/с — β сноса 59°→2° (байк едет чисто, держит скорость,
+        // Δкурс 124°→75° — не understeer, а чистая траектория). Цена:
+        // directional stability выше → вязче доворот на малой (test7
+        // контрруление замирает в 29° от курса), крен corner/weave ниже
+        // на ~3-5° — управляемость донастраивается отдельно (серво/
+        // курс-держатель под новый передаточный угол).
+        public int tirePatchVel = 1;       // утаки в пятне контакта: 0=ЦМ, 1=пятно
         // brakeLockup (выше) с 3б не используется: предел продольной силы
         // даёт кривая шины; поле оставлено для старых конфигов. brakeGripCap
         // снова используется — fix-2 задача 5 (кламп тормозного момента)
@@ -730,6 +753,11 @@ namespace Vmx
             d.tireFloorR = Chk(d.tireFloorR, "tireFloorR", d.tireFloorR, def.tireFloorR, 0.2,  1.0);
             d.tireFz0    = Chk(d.tireFz0,    "tireFz0",    d.tireFz0,    def.tireFz0,    200,  5000);
             d.tireSteerMax = Chk(d.tireSteerMax, "tireSteerMax", d.tireSteerMax, def.tireSteerMax, 0.0, 1.0);
+            if (double.IsNaN(d.tirePatchVel) || d.tirePatchVel < 0 || d.tirePatchVel > 1)
+            {
+                Debug.Log("CONFIG WARN tirePatchVel " + d.tirePatchVel + " outside [0;1], default " + def.tirePatchVel);
+                d.tirePatchVel = def.tirePatchVel;
+            }
             // рулевой механизм (этап 4а)
             d.steerRake    = Chk(d.steerRake,    "steerRake",    d.steerRake,    def.steerRake,    0.0,  1.2);
             d.steerOffset  = Chk(d.steerOffset,  "steerOffset",  d.steerOffset,  def.steerOffset,  -0.1, 0.2);

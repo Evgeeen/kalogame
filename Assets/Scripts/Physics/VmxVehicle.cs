@@ -738,9 +738,29 @@ namespace Vmx
                 // (transform.right наклонён креном — как и в 3а)
                 double steerAng = SteeringSystem.delta;
                 double vLongF, vLatF;
-                TireSlip.WheelFrame(spd, lat, steerAng, out vLongF, out vLatF);
+                // fix 23.12 (tirePatchVel): угол постановки считается в ПЯТНЕ
+                // КОНТАКТА, а не в ЦМ. При рыскании рига пятно движется с
+                // скоростью v_ЦМ + ω×r (плечо r=±wbase). Замер (заезд игрока):
+                // на месте ω до 8.2 рад/с при v_ЦМ≈0 — модель видела α≈0,
+                // шины не resisting rotation, мопед крутился вокруг оси; в
+                // повороте насыщенные силы одного знака на плечах ±wbase
+                // гасили момент, β наматывался до 90°+. bicycle-модель:
+                // α_f~(v_y+a·ω), α_r~(v_y−b·ω). Знак (Unity left-handed,
+                // Cross(up,forward)=+right): переднее пятно +wbase·ω, заднее
+                // −wbase·ω; на месте противонаправленные силы дают моменты
+                // рысканию, которые СКЛАДЫВАЮТСЯ и гасят ω (проверено:
+                // фронт-пятно вправо → сила влево впереди ЦМ и сила вправо
+                // позади ЦМ → оба момента против ω).
+                double latPatchF = lat, latPatchR = lat;
+                if (VmxConfig.Cur.tirePatchVel == 1)
+                {
+                    double yawRate = Vector3.Dot(rb.angularVelocity, Vector3.up);
+                    latPatchF = lat + WBASE * yawRate;
+                    latPatchR = lat - WBASE * yawRate;
+                }
+                TireSlip.WheelFrame(spd, latPatchF, steerAng, out vLongF, out vLatF);
                 double alphaF = TireSlip.Alpha(vLongF, vLatF);
-                double alphaR = TireSlip.Alpha(spd, lat);
+                double alphaR = TireSlip.Alpha(spd, latPatchR);
                 // установившиеся боковые силы и релаксация первого порядка
                 double fyTargetF = ctF ? TireModel.Lateral(alphaF, fzF, tpF, muLatS) : 0;
                 double fyTargetR = ctR ? TireModel.Lateral(alphaR, fzR, tpR, muLatS) : 0;
