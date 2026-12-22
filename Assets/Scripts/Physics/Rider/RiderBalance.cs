@@ -138,6 +138,16 @@ namespace Vmx
                                  -c.rollTmax - c.balanceLimit - c.leanHoldLimit,
                                  c.rollTmax + c.balanceLimit + c.leanHoldLimit);
             rb.AddTorque(fFlat * (float)tqR + rT * (float)tqPitch);
+            // fix 22.12 (симптом «едет боком/крутится»): демпфер сноса —
+            // сила против боковой скорости шасси в ЦМ (ноги/тело райдера).
+            // Гасит рост β после срыва (лаборатория slide: 67° за 2.5 с без
+            // члена); в установившейся дуге v_lat < 1 м/с — сила пренебрежима
+            if (c.yawStabDamp > 0)
+            {
+                Vector3 rhFlat = Vector3.ProjectOnPlane(rb.transform.right, nrm);
+                if (rhFlat.sqrMagnitude > 1e-6f)
+                    rb.AddForce(-rhFlat.normalized * (float)(c.yawStabDamp * latVel));
+            }
             lastTorque = Math.Abs(tqR) + Math.Abs(tqPitch);
         }
 

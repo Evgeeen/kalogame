@@ -179,6 +179,21 @@ namespace Vmx
         double flatLoadSum; int flatLoadN;
         const double CORNER_STEER = 0.6;  // фиксированный steer поворота
         const double CORNER_V = 18;       // скорость входа в поворот, м/с
+        // ---- slide (диагностика 22.12: симптом «едет боком / крутится»).
+        // Фаза 0 — разгон до SLIDE_V; фаза 1 — поворот БЕЗ газа (выбег),
+        // фаза 2 — тот же поворот С полным газом. Замер: угол сноса β
+        // (вектор скорости против курса) и загрузка эллипса трения.
+        // Гипотеза: тяга насыщает продольную составляющую эллипса
+        // (Fx≈FxPeak), боковой запас почти нулевой → задний срывается
+        // на любом вводе. Разделение coast/power отвечает на вопрос
+        // «дрифт от газа (калибровка μ) или от геометрии/серво»
+        const double SLIDE_V = 20;        // скорость входа в поворот, м/с
+        const double SLIDE_STEER = 0.5;   // фиксированный steer, Both фазы
+        int slidePhase;                   // 0 разгон, 1 выбег, 2 газ
+        double tPhSl;                      // runT входа в текущую фазу 1/2
+        double slideBetaC, slideBetaCMax, slideBetaP, slideBetaPMax;
+        double slideUtilC, slideUtilP, slideSpdC, slideSpdP;
+        int slideNC, slideNP;
         // ---- weave (этап 4а, ТЗ §9/§16): метрики двойной ёлки. Фаза 0 —
         // разгон до 17 м/с; фаза 1 — два встречных импульса руля ×2 (по
         // 0.35 с) и окно затухания [2.4, 9.4] с отпущенным рулём; фаза 2 —
@@ -210,7 +225,7 @@ namespace Vmx
         double stabWPrev, stabWf;         // знак/значение ФНЧ ω предыдущего шага
         int stabSettleN;                  // выборок окна затухания
         double stabSettleEnd;             // |ω| в последней выборке
-        double tPhS;                      // runT входа в фазу ёлки
+        double tPhWe;                      // runT входа в фазу ёлки
         double tPhS2, tPhS3;              // runT входа в прямой / hi-ёлку
         double stabRollLo, stabRollHi;    // макс |крен| в низкоскоростном
                                           // (фазы 0-3) / высокоскоростном (4-6) блоке
@@ -698,6 +713,7 @@ namespace Vmx
                 case "whoops": StepWhoops(b, v, s); TrackSlipShifts(b); break;
                 case "surfaces": StepSurfaces(b, v, s); break;
                 case "corner": StepCorner(b, v, s); break;
+                case "slide": StepSlide(b, v, s); break;
                 case "flat": StepFlat(b, v, s); break;
                 case "weave": StepWeave(b, v, s); break;
                 case "stab": StepStab(b, v, s); break;
@@ -1246,6 +1262,63 @@ namespace Vmx
             }
         }
 
+        // ---- slide (диагностика 22.12: «едет боком / крутится») ----
+        // Разделение вклада газа: один и тот же поворот на выбеге и с
+        // полным газом. β = atan(v_lat/v_long) в горизонтальной системе
+        // рига (крен исключён из векторов). Окно замера [0.3, 2.3] с —
+        // транзиент ввода руля отсечён. Гейта нет: сценарий диагностический,
+        // числа уходят в RESULT и в лог прогона
+        void StepSlide(Bike b, VmxVehicle v, double s)
+        {
+            if (slidePhase == 0)
+            {
+                Sim.bk.gas = true;
+                if (b.speed >= SLIDE_V)
+                {
+                    slidePhase = 1; tPhSl = b.runT; Sim.bk.gas = false;
+                    Debug.Log("LAB slide phase1 v=" + b.speed.ToString("F1") + " t=" + b.runT.ToString("F2"));
+                }
+                else if (b.runT > 40 || s > 150) { Fail("slide accel stuck"); Finish(); }
+                return;
+            }
+            Sim.bk.gas = slidePhase == 2;
+            Sim.bk.steer = SLIDE_STEER;
+            double tIn = b.runT - tPhSl;
+            Vector3 upW = Vector3.up;
+            Vector3 fwdH = Vector3.ProjectOnPlane(v.rb.transform.forward, upW);
+            if (fwdH.sqrMagnitude < 1e-6f) return;
+            fwdH.Normalize();
+            Vector3 rgtH = Vector3.Cross(upW, fwdH).normalized;
+            double vLong = Vector3.Dot(v.rb.velocity, fwdH);
+            double vLat = Vector3.Dot(v.rb.velocity, rgtH);
+            if (vLong > 3 && b.crashT <= 0.05 && tIn > 0.3)
+            {
+                double beta = Math.Abs(Math.Atan2(vLat, vLong)) * 180 / Math.PI;
+                double util = Math.Max(v.dbgTUtil, v.dbgTUtilF);
+                if (slidePhase == 1)
+                {
+                    slideNC++; slideBetaC += beta; slideUtilC += util; slideSpdC += vLong;
+                    if (beta > slideBetaCMax) slideBetaCMax = beta;
+                }
+                else
+                {
+                    slideNP++; slideBetaP += beta; slideUtilP += util; slideSpdP += vLong;
+                    if (beta > slideBetaPMax) slideBetaPMax = beta;
+                }
+            }
+            if (slidePhase == 1 && tIn > 2.5)
+            {
+                slidePhase = 2; tPhSl = b.runT; Sim.bk.gas = true;
+                Debug.Log("LAB slide phase2 t=" + b.runT.ToString("F2") +
+                          " betaCoast=" + (slideNC > 0 ? (slideBetaC / slideNC).ToString("F1") : "-") +
+                          " utilCoast=" + (slideNC > 0 ? (slideUtilC / slideNC).ToString("F2") : "-"));
+            }
+            // else-if: на шаге перехода tIn ещё СТАРЫЙ (фаза 1) — без ветки
+            // здесь выход срабатывал в тот же шаг и фаза 2 не писалась
+            else if (slidePhase == 2 && (tIn > 2.5 || b.speed < 5 || b.crashT > 0.05)) Finish();
+            if (b.runT > 60) { Fail("slide timeout"); Finish(); }
+        }
+
         // ---- weave (этап 4а, ТЗ §9): двойная ёлка ~17-18 м/с. Курс
         // задаётся ТОЛЬКО импульсами руля: рыскание должно возникать из
         // боковых сил шин через геометрию рулевого управления, а после
@@ -1360,7 +1433,7 @@ namespace Vmx
                 if (Math.Abs(rollDeg) > stabRollAcc) stabRollAcc = Math.Abs(rollDeg);
                 if (b.speed >= 8)
                 {
-                    phase = 2; tPhS = b.runT;
+                    phase = 2; tPhWe = b.runT;
                     Debug.Log("LAB stab phase2 v=" + b.speed.ToString("F1") +
                               " t=" + b.runT.ToString("F2") + " roll=" + rollDeg.ToString("F1"));
                 }
@@ -1368,7 +1441,7 @@ namespace Vmx
             }
             else if (phase == 2)
             {
-                double tIn = b.runT - tPhS;
+                double tIn = b.runT - tPhWe;
                 Sim.bk.gas = b.speed < 7.5;  // держим 7.5..8.5 м/с
                 // первые 5 с — синус ±0.35 @0.6 Hz (плавные корректировки),
                 // следующие 5 с — меандр ±0.8 @1.2 Hz («забивание» A/D:
@@ -2598,6 +2671,16 @@ namespace Vmx
                     // (proof §9: курс из сил шин через δ, не из контура)
                     sb.Append(" steerAngle=").Append(F(cleanN > 0 ? cleanSteerSum / cleanN : double.NaN)).Append("rad");
                     break;
+                case "slide":
+                    sb.Append(" betaCoast=").Append(F(slideNC > 0 ? slideBetaC / slideNC : double.NaN)).Append("deg");
+                    sb.Append(" betaCoastMax=").Append(F(slideBetaCMax)).Append("deg");
+                    sb.Append(" betaPow=").Append(F(slideNP > 0 ? slideBetaP / slideNP : double.NaN)).Append("deg");
+                    sb.Append(" betaPowMax=").Append(F(slideBetaPMax)).Append("deg");
+                    sb.Append(" utilCoast=").Append(F(slideNC > 0 ? slideUtilC / slideNC : double.NaN));
+                    sb.Append(" utilPow=").Append(F(slideNP > 0 ? slideUtilP / slideNP : double.NaN));
+                    sb.Append(" vCoast=").Append(F(slideNC > 0 ? slideSpdC / slideNC : double.NaN)).Append("m/s");
+                    sb.Append(" vPow=").Append(F(slideNP > 0 ? slideSpdP / slideNP : double.NaN)).Append("m/s");
+                    break;
                 case "enginebrake":
                     sb.Append("v0=").Append(F(ebV0)).Append("m/s");
                     sb.Append(" coastDecel=").Append(F(phase == 2 ? (ebV0 - ebVEnd) / Math.Max(1e-6, ebT1 - ebT0) : double.NaN)).Append("m/s2");
@@ -2851,6 +2934,16 @@ namespace Vmx
                     // R2-2: знак δ в combined-окне (гейт «δ sign flip»)
                     Put("combSignFlip", combSignFlipN);
                     Put("combDeltaMin", combDeltaMin);
+                    break;
+                case "slide":
+                    Put("betaCoast", slideNC > 0 ? slideBetaC / slideNC : double.NaN);
+                    Put("betaCoastMax", slideBetaCMax);
+                    Put("betaPow", slideNP > 0 ? slideBetaP / slideNP : double.NaN);
+                    Put("betaPowMax", slideBetaPMax);
+                    Put("utilCoast", slideNC > 0 ? slideUtilC / slideNC : double.NaN);
+                    Put("utilPow", slideNP > 0 ? slideUtilP / slideNP : double.NaN);
+                    Put("vCoast", slideNC > 0 ? slideSpdC / slideNC : double.NaN);
+                    Put("vPow", slideNP > 0 ? slideSpdP / slideNP : double.NaN);
                     break;
                 case "enginebrake":
                     Put("v0", ebV0);

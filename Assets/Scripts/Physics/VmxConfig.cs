@@ -334,6 +334,16 @@ namespace Vmx
                                               // контакта и держится серво уставки крена
                                               // (leanHold*); 200 — прежнее значение для A/B
         public double balanceLimit = 900;    // предел активного баланса, Н·м
+        // fix 22.12 (симптом «едет боком/крутится»): демпфер СНОСА —
+        // горизонтальная сила против боковой скорости шасси (ноги/тело
+        // райдера тянут байк в линию). Замер lab=slide (20 м/с, steer 0.5,
+        // выбег): без члена β монотонно растёт до 67° за 2.5 с — после
+        // срыва задняя шина на полу кривой (0.55·пик), возвращению в
+        // рабочее пятно ничто не мешает. Сила F = −yawStabDamp·v_lat
+        // (Н на м/с = кг/с), в ЦМ — только гасит снос, не крутит риг.
+        // В установившемся повороте v_lat мала (β 1-6° → <1 м/с) — сила
+        // ~(кН·0.01) пренебрежима, дуга не ломается. 0 = выключено
+        public double yawStabDamp = 0.0;     // демпфер сноса, кг/с, 0..150
         // Демпфирование крена/тангажа в ВОЗДУХЕ (RiderBalance.AirTorque) —
         // отдельно от balanceGain: при balanceGain=0 (fix-2) воздушная
         // стабилизация под приземление (гейт jump airPitch/airRoll ≤35°)
@@ -733,6 +743,7 @@ namespace Vmx
             d.riderStandRise = Chk(d.riderStandRise, "riderStandRise", d.riderStandRise, def.riderStandRise, 0.0, 0.3);
             d.balanceGain    = Chk(d.balanceGain,    "balanceGain",    d.balanceGain,    def.balanceGain,    0.0,  5000.0);
             d.balanceLimit   = Chk(d.balanceLimit,   "balanceLimit",   d.balanceLimit,   def.balanceLimit,   0.0,  20000.0);
+            d.yawStabDamp    = Chk(d.yawStabDamp,    "yawStabDamp",    d.yawStabDamp,    def.yawStabDamp,    0.0,  150.0);
             d.rollContourGain = Chk(d.rollContourGain, "rollContourGain", d.rollContourGain, def.rollContourGain, 0.0, 1.0);
             d.pitchContourGain = Chk(d.pitchContourGain, "pitchContourGain", d.pitchContourGain, def.pitchContourGain, 0.0, 1.0);
             d.airDampGain   = Chk(d.airDampGain,   "airDampGain",   d.airDampGain,   def.airDampGain,   0.0, 5000.0);
