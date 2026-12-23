@@ -781,8 +781,8 @@ namespace Vmx
                 // fix-2 (задача 6): загрузка ПЕРЕДнего колеса — гейт
                 // peakTireUtil по обеим осям (ранее только задняя)
                 double utilF = TireModel.Util(fxFApp, fyF, fxCapF, fyCapF);
-                TireModel.Combine(ref fxRApp, ref fyR, fxCapR, fyCapR);
-                TireModel.Combine(ref fxFApp, ref fyF, fxCapF, fyCapF);
+                TireModel.CombineLatPriority(ref fxRApp, ref fyR, fxCapR, fyCapR);
+                TireModel.CombineLatPriority(ref fxFApp, ref fyF, fxCapF, fyCapF);
                 // drift для камеры/звука: фактическое превышение бокового
                 // предела (сила на насыщении кривой ≥98% пика), сглаженное —
                 // прежняя семантика «снос» для бота/HUD/звука

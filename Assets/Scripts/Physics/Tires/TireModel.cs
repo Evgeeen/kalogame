@@ -172,5 +172,29 @@ namespace Vmx
             double u = Util(fx, fy, fxCap, fyCap);
             if (u > 1) { fx /= u; fy /= u; }
         }
+
+        // fix 23.12 (снос боком): ЭЛИПС С ПРИОРИТЕТОМ БОКОВОЙ. При u>1
+        // прежняя Combine масштабировала обе силы на 1/u — в связке
+        // поворот+газ продольная составляющая (тяга) съедала предел, и
+        // боковая сила (которая держит траекторию) резалась первой: мопед
+        // сносил боком и не выходил из сноса (замер lab=corner:
+        // peakTireUtil=2.006, latAccelCombined=43.9 против clean 5.8 м/с²,
+        // servoRollT=-30.2° — райдер-серво бьётся со срывом). Новая
+        // комбинация: боковая сохраняется до предела, продольная получает
+        // остаток ёмкости (fx' = fxCap·sqrt(1−uy²)) — как у реальной шины,
+        // где приcombined-slip просадка идёт в тягу/торможение, а не в
+        // боковое сцепление. На прямой и на подъёме uy≈0 → fx не тронут
+        // (горка и t20 не страдают); при чистом торможении ux-приоритет
+        // не меняется (uy=0).
+        public static void CombineLatPriority(ref double fx, ref double fy, double fxCap, double fyCap)
+        {
+            double uy = fyCap > 1e-6 ? Math.Abs(fy) / fyCap : 0;
+            if (uy > 1) { fy /= uy; uy = 1; }
+            double ux = fxCap > 1e-6 ? Math.Abs(fx) / fxCap : 0;
+            if (ux * ux + uy * uy <= 1.0) return;
+            double keep = Math.Sqrt(Math.Max(0.0, 1.0 - uy * uy));
+            double fxMax = fxCap * keep;
+            if (Math.Abs(fx) > fxMax) fx = (fx < 0 ? -1 : 1) * fxMax;
+        }
     }
 }
