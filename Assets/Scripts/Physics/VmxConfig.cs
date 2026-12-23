@@ -592,6 +592,15 @@ namespace Vmx
         public double wetWaterProx = 0.5;
         public double wetNoise = 0.12;
         public double wetnessOverride = -1;
+        // fix 24.12 (полёт после бугра на 70-80 км/ч): коллайдер земли — меш с
+        // шагом 1 м, вершины которого берутся из билинейного heightfield
+        // (CELL=2 м): на границах ячеек нормаль рвётся, и колесо на 19-22 м/с
+        // попадает в «колено» — sDot-спайк даёт ригиду ~20 кН пинка в раму
+        // (телеметрия верификационного заезда: vy +1.08 м/с за 10 мс при
+        // полностью выбранной подвеске, взлётным углом не по рельефу).
+        // Gaussian-проход по высотам вершин коллайдера сглаживает колени;
+        // sigma — в ячейках меша (1 м). 0 = выкл (baseline).
+        public double groundSmoothSigma = 0.45;
     }
 
     public static class VmxConfig
@@ -874,6 +883,7 @@ namespace Vmx
             d.wetDeformFactor = Chk(d.wetDeformFactor, "wetDeformFactor", d.wetDeformFactor, def.wetDeformFactor, 0.0, 3.0);
             d.wetWaterProx   = Chk(d.wetWaterProx,   "wetWaterProx",   d.wetWaterProx,   def.wetWaterProx,   0.0, 2.0);
             d.wetNoise       = Chk(d.wetNoise,       "wetNoise",       d.wetNoise,       def.wetNoise,       0.0, 1.0);
+            d.groundSmoothSigma = Chk(d.groundSmoothSigma, "groundSmoothSigma", d.groundSmoothSigma, def.groundSmoothSigma, 0.0, 2.0);
             if (double.IsNaN(d.wetnessOverride) || d.wetnessOverride < -1 || d.wetnessOverride > 1)
             {
                 Debug.Log("CONFIG WARN wetnessOverride " + d.wetnessOverride + " outside [-1;1], default " + def.wetnessOverride);

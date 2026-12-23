@@ -40,6 +40,8 @@ namespace Vmx
         // ---- Physics Lab (этап 1б, ТЗ 28.2/28.6) ----
         public static string LabName;         // hash lab=<scenario>: вместо основного мира — тестовый полигон
         public static string LabSpawn;        // hash labspawn=<s>: точка старта полигона, м вдоль оси
+        public static double LabV;            // hash labv=<м/с>: целевая скорость входа в сценарии
+                                              // (замер полёта после препятствия на 70-80 км/ч, 24.12)
         public static string LabOutPath = ""; // hash labout=/путь.json: куда писать сводку прогона
 
         // ---- мультиплеер (VmxNet) ----
@@ -215,6 +217,10 @@ namespace Vmx
             if (replayArg != null) VmxRec.ReplayPath = replayArg;
             // Physics Lab (этап 1б): lab=<scenario>, labout=/путь.json
             LabName = MatchStr(h, "lab");
+            string labvArg = MatchStr(h, "labv");
+            double lv;
+            if (labvArg != null && double.TryParse(labvArg, out lv) && lv > 0)
+                LabV = lv;
             // labspawn=<s> — точка старта полигона в метрах вдоль оси (дефолт
             // сценария: 2, whoops 206, ruts 555). Для свободной езды на
             // кенкере (lab=jumps): спавн прямо перед рампой, без 300-м
@@ -555,6 +561,11 @@ namespace Vmx
             // как обычно; коллайдер — меш из HAt (VmxLab.BuildCollider).
             bool lab = LabName != null;
             bool track = TestN > 0;   // PhysicsTestTrack: трек вместо мира
+            // конфиг физики — ДО геометрии: BuildCollider (ниже) читает
+            // groundSmoothSigma и другие параметры рельефа/контакта; до этого
+            //Load стоял после BuildRig, и коллайдер всегда получал дефолты
+            // (fix 24.12: A/B groundSmoothSigma не действовал через cfg=)
+            VmxConfig.Load(CfgPath.Length > 0 ? CfgPath : null);
             if (lab)
             {
                 VmxLab.BuildPolygon();
@@ -659,9 +670,7 @@ namespace Vmx
             PrerenderMinimap();
             BootT("minimap");
 
-            // конфиг физики — до рига: BuildRig читает массу/ЦМ/демпфирование,
-            // подвеска дальше читает VmxConfig.Cur каждый шаг
-            VmxConfig.Load(CfgPath.Length > 0 ? CfgPath : null);
+            // конфиг физики загружен выше (до BuildCollider — он читает Cur);
             // телеметрия CSV: включается hash tele=1 ИЛИ самим фактом teleout=
             // (fix: MCP-тулы vmx_botsmoke/lab/drill/replay ставят только teleout —
             // без этого они инициализировали телеметрию лишь при явном tele=1 и

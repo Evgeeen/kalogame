@@ -487,6 +487,41 @@ namespace Vmx
                     vs[jz * nx + jx] = new Vector3((float)x, (float)World.HAt(x, z), (float)z);
                 }
             }
+            // fix 24.12: сглаживание «колен» билинейного heightfield (CELL=2 м)
+            // в вершинах коллайдера. Колесо на 19-22 м/с пересикает ячейку за
+            // ~91 мс и на границе ячеек нормаль рвётся — sDot-спайк измерен как
+            // vy +1.08 м/с за 10 мс (≈20 кН) при полностью выбранной подвеске:
+            // жёсткий пинок в раму вместо плавного схода по склону (полёт после
+            // бугра на 70-80 км/ч «неверный»). Gaussian по высотам, сепарабельно,
+            // radius=ceil(2.5σ) ячеек; sigma в метрах (= ячейкам 1 м); 0=выкл.
+            double sg = VmxConfig.Cur.groundSmoothSigma;
+            if (sg > 0.05)
+            {
+                int rad = Math.Max(1, (int)Math.Ceiling(sg * 2.5));
+                double[] kw = new double[2 * rad + 1];
+                double wsum = 0;
+                for (int k = -rad; k <= rad; k++) { kw[k + rad] = Math.Exp(-k * k / (2 * sg * sg)); wsum += kw[k + rad]; }
+                for (int i = 0; i < kw.Length; i++) kw[i] /= wsum;
+                float[] tmp = new float[nx * nz];
+                for (int jz = 0; jz < nz; jz++)
+                    for (int jx = 0; jx < nx; jx++)
+                    {
+                        double acc = 0;
+                        for (int k = -rad; k <= rad; k++)
+                            acc += kw[k + rad] * vs[jz * nx + M.ClampI(jx + k, 0, nx - 1)].y;
+                        tmp[jz * nx + jx] = (float)acc;
+                    }
+                for (int jz = 0; jz < nz; jz++)
+                    for (int jx = 0; jx < nx; jx++)
+                    {
+                        double acc = 0;
+                        for (int k = -rad; k <= rad; k++)
+                            acc += kw[k + rad] * tmp[M.ClampI(jz + k, 0, nz - 1) * nx + jx];
+                        Vector3 v = vs[jz * nx + jx];
+                        v.y = (float)acc;
+                        vs[jz * nx + jx] = v;
+                    }
+            }
             int[] tris = new int[(nx - 1) * (nz - 1) * 6];
             int w = 0;
             for (int jz = 0; jz < nz - 1; jz++)
@@ -904,7 +939,10 @@ namespace Vmx
 
         void StepJump(Bike b, VmxVehicle v, double s)
         {
-            Sim.bk.gas = true;
+            // labv= — целевая скорость входа (замер полёта после препятствия на
+            // 70-80 км/ч): вместо полного газа держим скорость; до дефолта
+            // поведение не меняется (полный газ, тесты как были)
+            Sim.bk.gas = VmxGame.LabV > 1.0 ? b.speed < VmxGame.LabV : true;
             // fix-1 задача 7: гейт отрыва — s > 312 (ЗОНА ОБРЫВА), а не 300.
             // Рельеф: whoops 232-298, яма 300-301, рампа 301-310.6, плато
             // 310.6-311.7, обрыв 312-314.4, низина. При вариабельности
@@ -1007,9 +1045,12 @@ namespace Vmx
 
         void StepWhoops(Bike b, VmxVehicle v, double s)
         {
-            // держать ~12 м/с: газ ниже 11, тормоз выше 13.5
-            Sim.bk.gas = b.speed < 11;
-            Sim.bk.brake = b.speed > 13.5;
+            // держать ~12 м/с: газ ниже 11, тормоз выше 13.5. labv= — целевая
+            // скорость входа (замер полёта после препятствия на 70-80 км/ч):
+            // газ ниже tv-1, тормоз выше tv+1.5 (дефолт 12 — тесты не меняются)
+            double tv = VmxGame.LabV > 1.0 ? VmxGame.LabV : 12.0;
+            Sim.bk.gas = b.speed < tv - 1.0;
+            Sim.bk.brake = b.speed > tv + 1.5;
             if (s >= 232 && s <= 298)
             {
                 zoneN++;
