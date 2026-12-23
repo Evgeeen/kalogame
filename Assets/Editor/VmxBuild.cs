@@ -207,6 +207,12 @@ public static class VmxBuild
     [MenuItem("Vmx/Build Linux")]
     public static void BuildLinux() { if (Build(BuildTarget.StandaloneLinux64, "build/linux/VmxGame") != 0) EditorApplication.Exit(1); }
 
+    // вызов из MCP-моста /build: сборка внутри работающего редактора
+    // (BuildLinux при провале зовёт EditorApplication.Exit(1) — для
+    // редактора-собеседника не годится, редактор закрывался бы вместе
+    // с мостом)
+    public static int BuildLinuxNow() { return Build(BuildTarget.StandaloneLinux64, "build/linux/VmxGame"); }
+
     [MenuItem("Vmx/Build WebGL")]
     public static void BuildWebGL()
     {
