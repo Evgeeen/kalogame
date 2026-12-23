@@ -39,6 +39,7 @@ namespace Vmx
 
         // ---- Physics Lab (этап 1б, ТЗ 28.2/28.6) ----
         public static string LabName;         // hash lab=<scenario>: вместо основного мира — тестовый полигон
+        public static string LabSpawn;        // hash labspawn=<s>: точка старта полигона, м вдоль оси
         public static string LabOutPath = ""; // hash labout=/путь.json: куда писать сводку прогона
 
         // ---- мультиплеер (VmxNet) ----
@@ -214,6 +215,11 @@ namespace Vmx
             if (replayArg != null) VmxRec.ReplayPath = replayArg;
             // Physics Lab (этап 1б): lab=<scenario>, labout=/путь.json
             LabName = MatchStr(h, "lab");
+            // labspawn=<s> — точка старта полигона в метрах вдоль оси (дефолт
+            // сценария: 2, whoops 206, ruts 555). Для свободной езды на
+            // кенкере (lab=jumps): спавн прямо перед рампой, без 300-м
+            // подъезда через склон и коочки
+            LabSpawn = MatchStr(h, "labspawn");
             string labOutArg = MatchStr(h, "labout");
             if (labOutArg != null) LabOutPath = labOutArg;
             WavPath = "";

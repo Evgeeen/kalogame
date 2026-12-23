@@ -191,6 +191,15 @@ namespace Vmx
         const double SLIDE_STEER = 0.5;   // фиксированный steer, Both фазы
         int slidePhase;                   // 0 разгон, 1 выбег, 2 газ
         double tPhSl;                      // runT входа в текущую фазу 1/2
+        // ---- jumps (свободная езда 23.12): метрики киков приземления ----
+        int jumpPrevAir;                   // предыдущий шаг в воздухе
+        int jumpKickT;                     // отсчёт окна кика после касания (шагов)
+        double jumpKickPeak;               // пик |ω| в текущем окне
+        double jumpKickMax, jumpKickLast;  // макс/последний кик, рад/с
+        double jumpAirPeak;                // пик полёта текущего прыжка, м
+        double jumpAirPeakMax;             // макс пик полёта за прогон, м
+        int jumpLandN;                     // число касаний air→ground
+        double jumpSpMax;                  // макс скорость заезда
         double slideBetaC, slideBetaCMax, slideBetaP, slideBetaPMax;
         double slideUtilC, slideUtilP, slideSpdC, slideSpdP;
         int slideNC, slideNP;
@@ -591,6 +600,11 @@ namespace Vmx
             // старт: кто — у начала площадки, whoops — перед кочками,
             // ruts — на камне перед рыхлым коридором (короткий подъезд)
             double sx = scen == "whoops" ? 206 : scen == "ruts" ? 555 : 2;
+            // labspawn=<s> переопределяет точку старта (23.12: свободная
+            // езда на кенкере — спавн перед рампой, без подъезда 300 м)
+            if (VmxGame.LabSpawn != null &&
+                double.TryParse(VmxGame.LabSpawn, out double spOv) && spOv >= 0 && spOv < 590)
+                sx = spOv;
             VmxVehicle.Inst.Place(CX + sx, CZ, Math.PI / 2);
             Sim.state = "play";
             Time.timeScale = 1f;
@@ -720,6 +734,7 @@ namespace Vmx
                 case "enginebrake": StepEngineBrake(b, v, s); break;
                 case "shift": StepShift(b, v, s); break;
                 case "ruts": StepRuts(b, v, s); TrackSlipShifts(b); break;
+                case "jumps": StepJumps(b, v, s); break;
                 default:
                     Fail("unknown scenario '" + scen + "'");
                     Finish();
@@ -1262,6 +1277,51 @@ namespace Vmx
             }
         }
 
+        // ---- jumps (диагностика 23.12: «хаотично подпрыгивает» на
+        // приземлениях). Свободная езда: сценарий НЕ трогает Sim.bk — игрок
+        // катается сам (газ/руль/наклон), полигон с кенкером s=300..380
+        // (рампа 302..310 h+2.4, провал 312..334, горб 334..366). Метрика —
+        // кик приземления: пик |ω| (wx,wy,wz) в окне 0.3 с (30 шагов) после
+        // каждого air→ground; числа в RESULT и лог. Гейта нет — диагностический
+        // сценарий (как slide): прогон живёт до жёсткого таймаута 180 с.
+        void StepJumps(Bike b, VmxVehicle v, double s)
+        {
+            if (b.speed > jumpSpMax) jumpSpMax = b.speed;
+            bool air = b.airT > 0;
+            if (air)
+            {
+                jumpPrevAir = 1;
+                // airPeak сбрасывается физикой в первом опорном шаге —
+                // копим пик полёта здесь, пока он ещё жив
+                if (b.airPeak > jumpAirPeak) jumpAirPeak = b.airPeak;
+            }
+            else if (jumpPrevAir == 1)
+            {
+                // касание после воздуха — открыть окно замера кика
+                jumpPrevAir = 0;
+                jumpKickT = 30;
+                jumpKickPeak = 0;
+                jumpLandN++;
+                Debug.Log("LAB jump land #" + jumpLandN + " t=" + F(b.runT) +
+                          " v=" + F(b.speed) + " airPeak=" + F(jumpAirPeak));
+                if (jumpAirPeak > jumpAirPeakMax) jumpAirPeakMax = jumpAirPeak;
+                jumpAirPeak = 0;
+            }
+            if (jumpKickT > 0)
+            {
+                jumpKickT--;
+                Vector3 w = v.rb.angularVelocity;
+                double aw = Math.Max(Math.Abs(w.x), Math.Max(Math.Abs(w.y), Math.Abs(w.z)));
+                if (aw > jumpKickPeak) jumpKickPeak = aw;
+                if (jumpKickT == 0)
+                {
+                    jumpKickLast = jumpKickPeak;
+                    if (jumpKickPeak > jumpKickMax) jumpKickMax = jumpKickPeak;
+                    Debug.Log("LAB jump kick #" + jumpLandN + " peak=" + F(jumpKickPeak) + " rad/s");
+                }
+            }
+        }
+
         // ---- slide (диагностика 22.12: «едет боком / крутится») ----
         // Разделение вклада газа: один и тот же поворот на выбеге и с
         // полным газом. β = atan(v_lat/v_long) в горизонтальной системе
@@ -1771,6 +1831,10 @@ namespace Vmx
 
         string GateCheck()
         {
+            // jumps — свободная езда (диагностика 23.12): гейты не применяются,
+            // только метрики в RESULT (краши/респавны/просяд — на игрока не
+            // нормируются; NaN-монитор и таймаут 180 с живут в FixedUpdate)
+            if (scen == "jumps") return null;
             // общие гейты: риг не упал/не утонул, NaN нет
             if (respawns > 0) Fail("respawns=" + respawns);
             if (crashes > 0) Fail("crashes=" + crashes);
@@ -2534,6 +2598,13 @@ namespace Vmx
             var sb = new StringBuilder();
             switch (scen)
             {
+                case "jumps":
+                    sb.Append("landings=").Append(jumpLandN);
+                    sb.Append(" kickMax=").Append(F(jumpKickMax)).Append("rad/s");
+                    sb.Append(" kickLast=").Append(F(jumpKickLast));
+                    sb.Append(" vMax=").Append(F(jumpSpMax)).Append("m/s");
+                    sb.Append(" airPeakMax=").Append(F(jumpAirPeakMax)).Append("m");
+                    break;
                 case "accel":
                     sb.Append("t20=").Append(F(t20)).Append("s");
                     sb.Append(" dist20=").Append(F(dist20)).Append("m");
