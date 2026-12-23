@@ -175,7 +175,7 @@ namespace Vmx
             // инерционный тензор задан явно: риг без коллайдера, Unity берёт
             // его из пустого bounds — спин в воздухе не был связан с массой.
             // roll/yaw/pitch для габарита ~1.5×1.6×0.8 м при 185 кг
-            v.rb.inertiaTensor = new Vector3(14f, 45f, 39f);
+            v.rb.inertiaTensor = new Vector3(14f, (float)VmxConfig.Cur.inertiaYaw, 39f);
             v.rb.inertiaTensorRotation = Quaternion.identity;
             v.rb.angularDamping = (float)VmxConfig.Cur.angDamp;
             // интерполяция: физика 100 Гц, рендер 60 — визуал не дёргается

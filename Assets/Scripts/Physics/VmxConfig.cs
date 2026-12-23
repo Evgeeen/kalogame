@@ -511,6 +511,14 @@ namespace Vmx
         public double coastDrag = 1.3;     // (с fix-2 не используется — архив)
         public double roughDrag = 0.10;    // надбавка сопротивления на ритме камней
         public double angDamp = 1.5;       // Rigidbody.angularDamping: угловое «сопротивление воздуха»
+        // fix 23.12 (снос боком): инерция рыскания ВЫНЕСЕНА в конфиг.
+        // Прежние 45 кг·м² = радиус инерции √(45/185)=0.49 м — точечная
+        // масса, а не мопед (реальный эндуро: k≈0.65-0.75 м → I≈78-104).
+        // Замер (test7, телеметрия): при кике 13→4.5 м/с мопед не резал
+        // дугу а КРУТИЛСЯ (ω=2.1 рад/с, αR до −53° — курс вращается
+        // быстрее вектора скорости): при малом Iy шинам не успевать
+        // провернуть вектор скорости, снос не гасится. 90 = k=0.70 м.
+        public double inertiaYaw = 90;     // I_yy рыскания, кг·м² (VmxVehicle rb.inertiaTensor.y)
         // ---- масса/ЦМ ----
         public double mass = 185;          // масса байка+райдера, кг (ТЗ 170-200)
         // fix-2 (задача 2): −0.52→−0.42. Силам в точках контакта (pF/pR,
@@ -832,6 +840,7 @@ namespace Vmx
             d.coastDrag  = Chk(d.coastDrag,  "coastDrag",  d.coastDrag,  def.coastDrag,  0,    20);
             d.roughDrag  = Chk(d.roughDrag,  "roughDrag",  d.roughDrag,  def.roughDrag,  0,    5.0);
             d.angDamp    = Chk(d.angDamp,    "angDamp",    d.angDamp,    def.angDamp,    0,    20);
+            d.inertiaYaw = Chk(d.inertiaYaw, "inertiaYaw", d.inertiaYaw, def.inertiaYaw, 20,   300);
             d.mass       = Chk(d.mass,       "mass",       d.mass,       def.mass,       50,   600);
             d.comY       = Chk(d.comY,       "comY",       d.comY,       def.comY,       -2.0, 1.0);
             // грунт (этап 4в): массивы свойств поверхностей (длина == 8 классов)
