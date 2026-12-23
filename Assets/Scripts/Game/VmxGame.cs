@@ -481,31 +481,56 @@ namespace Vmx
 
             chunkMat = Structures.VmxMaterial();
             chunkMat.color = Color.white;
+            Debug.Log("DIAG2 after VmxMaterial shader=" + chunkMat.shader.name);
+            Debug.Log("DIAG TEX dirt=" + (chunkMat.GetTexture("_DirtTex") != null) +
+                      " grass=" + (chunkMat.GetTexture("_GrassTex") != null) +
+                      " urpLit=" + (Shader.Find("Universal Render Pipeline/Lit") != null) +
+                      " vtxLit=" + (Shader.Find("Vmx/VertexLit") != null) +
+                      " allVmtex2=" + Resources.LoadAll<Texture2D>("vmtex2").Length +
+                      " allRoot=" + Resources.LoadAll<Texture2D>("").Length +
+                      " byName=" + (Resources.Load<Texture2D>("dirt") != null) +
+                      " names=" + string.Join(",", System.Array.ConvertAll(Resources.LoadAll<Texture2D>("vmtex2"), t => t.name)));
             // детальные текстуры классов (Resources/vmtex, tools/gen_tex.py):
             // трипланар-детайль и бамп от градиента в Vmx/VertexLit
             // план Б (бесплатный стек): CC0-текстуры Poly Haven вместо
             // процедурных из gen_tex.py — «пластилиновый песок и мыльные
             // горы» были следом рисованных альбедо. vmtex остаётся как
             // откат (старые ключи не тронуты)
-            chunkMat.SetTexture("_DirtTex", Resources.Load<Texture2D>("vmtex2/dirt"));
-            chunkMat.SetTexture("_GrassTex", Resources.Load<Texture2D>("vmtex2/grass"));
-            chunkMat.SetTexture("_RockTex", Resources.Load<Texture2D>("vmtex2/rock"));
-            chunkMat.SetTexture("_SandTex", Resources.Load<Texture2D>("vmtex2/sand"));
-            chunkMat.SetTexture("_SnowTex", Resources.Load<Texture2D>("vmtex2/snow"));
-            // нормал-мапы тех же CC0-наборов (десктопный keyword
-            // VmxDetailBump; на lite путь с конечной разностью альбедо);
-            // sRGB-флаги правит VmxBuild.EnsureScene в билд-время
-            chunkMat.SetTexture("_DirtN", Resources.Load<Texture2D>("vmtex2/dirt_n"));
-            chunkMat.SetTexture("_GrassN", Resources.Load<Texture2D>("vmtex2/grass_n"));
-            chunkMat.SetTexture("_RockN", Resources.Load<Texture2D>("vmtex2/rock_n"));
-            chunkMat.SetTexture("_SandN", Resources.Load<Texture2D>("vmtex2/sand_n"));
-                chunkMat.SetTexture("_SnowN", Resources.Load<Texture2D>("vmtex2/snow_n"));
+            // diag 23.12 («всё белое»): живы ли текстуры/шейдеры в билде
+            Debug.Log("DIAG TEX dirt=" + (chunkMat.GetTexture("_DirtTex") != null) +
+                      " grass=" + (chunkMat.GetTexture("_GrassTex") != null) +
+                      " urpLit=" + (Shader.Find("Universal Render Pipeline/Lit") != null) +
+                      " vtxLit=" + (Shader.Find("Vmx/VertexLit") != null) +
+                      " allVmtex2=" + Resources.LoadAll<Texture2D>("vmtex2").Length +
+                      " allRoot=" + Resources.LoadAll<Texture2D>("").Length +
+                      " byName=" + (Resources.Load<Texture2D>("dirt") != null) +
+                      " names=" + string.Join(",", System.Array.ConvertAll(Resources.LoadAll<Texture2D>("vmtex2"), t => t.name)));
+            // fix 23.12 (мир белый): в билде точечный Resources.Load("vmtex2/dirt")
+            // возвращает null, хотя LoadAll("vmtex2") видит все 10 текстур и их
+            // имена ровно dirt/grass/... (замер DIAG TEX: dirt=False
+            // allVmtex2=10 names=dirt,dirt_n,grass,...). Индекс ресурсов
+            // билда не отдаёт asset по пути — раздаём через LoadAll по имени.
+            // fix 23.12 (мир белый): раздача vmtex2 через LoadAll — общий
+            // helper Structures.ApplyVmtex (тот же путь, что и для лабораторной
+            // земли в VmxLab)
+            Structures.ApplyVmtex(chunkMat);
+            Debug.Log("DIAG3 post-fix dirt=" + (chunkMat.GetTexture("_DirtTex") != null) +
+                      " grass=" + (chunkMat.GetTexture("_GrassTex") != null) +
+                      " snow=" + (chunkMat.GetTexture("_SnowTex") != null));
                 // _SplatTex/_ClsTex ставятся ниже, ПОСЛЕ BuildGrid: BakeMasks
                 // читает World.HAt — при пустой сетке каждый поток Parallel.For
                 // уходил в аналитический TerrainH → InitTrack/BuildTrackGrid
                 // и параллельно мутировал TRACKS (гонка: «Index out of range»,
                 // «Destination array was not long enough», BOOT FAIL 19.12)
                 chunkMat.SetFloat("_DbgMode", DbgView);
+            // diag 23.12 («всё белое»): живы ли текстуры/шейдеры в билде
+            Debug.Log("DIAG TEX dirt=" + (chunkMat.GetTexture("_DirtTex") != null) +
+                      " grass=" + (chunkMat.GetTexture("_GrassTex") != null) +
+                      " snow=" + (chunkMat.GetTexture("_SnowTex") != null) +
+                      " shader=" + chunkMat.shader.name +
+                      " urpLit=" + (Shader.Find("Universal Render Pipeline/Lit") != null) +
+                      " vtxLit=" + (Shader.Find("Vmx/VertexLit") != null) +
+                      " colorSpace=" + UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null);
             // detail-bump только в десктопном пресете: keyword включает
             // высокочастотное пертурирование нормали в Vmx/VertexLit
             if (VmxQuality.DetailBump) chunkMat.EnableKeyword("VmxDetailBump");

@@ -501,9 +501,42 @@ namespace Vmx
             mesh.vertices = vs;
             mesh.triangles = tris;
             mesh.RecalculateBounds();
+            // fix 23.12: рендер земли полигона. ДО: только MeshFilter+
+            // MeshCollider — земля невидимая (игрок «проваливался» в пустоту,
+            // рампа кенкера не находилась визуально). Цвета — вершинные, по
+            // секциям сценария (FeatH-разметка), чтобы фичи читались с трассы:
+            //   рампа+трап 300..312  — оранжевый (цель заезда)
+            //   провал 312..334      — серо-синий
+            //   горб 334..366        — жёлто-зелёный
+            //   whoops 230..300      — тёмно-коричневый
+            //   остальное             — трава/грунт
+            Color32[] cols = new Color32[vs.Length];
+            for (int jz = 0; jz < nz; jz++)
+                for (int jx = 0; jx < nx; jx++)
+                {
+                    double s = (x0 + jx) - CX;
+                    Color32 c = new Color32(106, 133, 84, 255);        // трава
+                    if (s >= 230 && s < 300) c = new Color32(96, 74, 54, 255);      // whoops
+                    else if (s >= 300 && s < 312) c = new Color32(224, 122, 32, 255); // рампа/трап
+                    else if (s >= 312 && s < 334) c = new Color32(110, 122, 140, 255); // провал
+                    else if (s >= 334 && s < 366) c = new Color32(168, 178, 70, 255);  // горб
+                    else if (s >= 380 && s < 422) c = new Color32(150, 122, 92, 255);  // dirt
+                    else if (s >= 422 && s < 462) c = new Color32(214, 196, 140, 255); // песок
+                    else if (s >= 462 && s < 502) c = new Color32(92, 72, 52, 255);    // грязь
+                    cols[jz * nx + jx] = c;
+                }
+            mesh.colors32 = cols;
+            mesh.RecalculateNormals();
+            // fix 23.12: URP Lit без текстур и без чтения вершинных цветов
+            // рендерил полигон плоским белым («лаборатория как снег»).
+            // Тот же шейдер, что и у мира: Vmx/VertexLit — трипланар-детайль
+            // vmtex2 + вершинная подкраска секций (cols выше)
+            Material labMat = Structures.VmxMaterial();
+            Structures.ApplyVmtex(labMat);
             GameObject go = new GameObject("lab ground");
             go.transform.SetParent(root, false);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = labMat;
             MeshCollider mc = go.AddComponent<MeshCollider>();
             mc.sharedMesh = mesh;
             mc.sharedMaterial = new PhysicsMaterial

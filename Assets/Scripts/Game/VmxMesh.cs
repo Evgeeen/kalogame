@@ -262,5 +262,36 @@ namespace Vmx
             if (src != null) return new Material(src);
             return new Material(Shader.Find("Universal Render Pipeline/Lit"));
         }
+
+        // fix 23.12 (мир белый): в билде точечный Resources.Load("vmtex2/dirt")
+        // возвращает null, хотя LoadAll("vmtex2") видит все 10 текстур и их
+        // имена ровно dirt/grass/... (замер DIAG TEX: dirt=False
+        // allVmtex2=10 names=dirt,dirt_n,grass,...). Индекс ресурсов билда
+        // не отдаёт asset по пути — раздаём через LoadAll по имени.
+        // Общий для chunk-материала мира и лабораторной земли (VmxLab):
+        // URP Lit без текстур и без вершинных цветов рендерил полигон
+        // белым («всё как снег»).
+        public static void ApplyVmtex(Material m)
+        {
+            if (m == null) return;
+            var vt = new System.Collections.Generic.Dictionary<string, Texture2D>();
+            foreach (var t in Resources.LoadAll<Texture2D>("vmtex2"))
+                if (t != null) vt[t.name] = t;
+            System.Func<string, Texture2D> tex = n =>
+            {
+                Texture2D x;
+                return vt.TryGetValue(n, out x) ? x : null;
+            };
+            m.SetTexture("_DirtTex", tex("dirt"));
+            m.SetTexture("_GrassTex", tex("grass"));
+            m.SetTexture("_RockTex", tex("rock"));
+            m.SetTexture("_SandTex", tex("sand"));
+            m.SetTexture("_SnowTex", tex("snow"));
+            m.SetTexture("_DirtN", tex("dirt_n"));
+            m.SetTexture("_GrassN", tex("grass_n"));
+            m.SetTexture("_RockN", tex("rock_n"));
+            m.SetTexture("_SandN", tex("sand_n"));
+            m.SetTexture("_SnowN", tex("snow_n"));
+        }
     }
 }
