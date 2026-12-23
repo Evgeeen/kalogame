@@ -30,6 +30,12 @@ namespace Vmx
         public static readonly FrontFork front = new FrontFork();
         public static readonly RearSwingarm rear = new RearSwingarm();
 
+        // diag 23.12 (хаотичные подскоки): разложение силы подвески на
+        // компоненты — телеметрия. Замер replay ride3: на касании t=10.96
+        // total=66.7 кН при COM vy=−2.1 — источник не ясен из sum-сил.
+        public static double dbgFsF, dbgFdF, dbgFbF, dbgLandF, dbgChainF;
+        public static double dbgFsR, dbgFdR, dbgFbR, dbgLandR, dbgChainR;
+
         // Момент на заднем колесе (тяга − тормоз), Н·м — ставится VmxVehicle
         public static double chainTNet;
 
@@ -157,7 +163,23 @@ namespace Vmx
                 // риг (лаб jump: вырка с кочек yo=1.5 вместо замера рампы);
                 // 6000 насыщает при |vn|=8 — кочки целы (телеметрия f1e)
                 bool landWin = landDampT > 0 && s > 0.02;
-                double land = landWin ? -(landDampT / 0.25) * 6000 * vn : 0;
+                // fix 23.12 (S3 хаотичные подскоки): сила демпфера посадки —
+                // от СКОРОСТИ ХОДА sDot, а не от точечной нормали vn.
+                // Замер (replay ride3.rec, diag-колонки): на касании t=10.96
+                // total=66.7 кН, из них land=60.0 кН, пружина 0.6 кН, ходовой
+                // демпфер 6.1 кН. При COM vy=−2.1 м/с vn=+4.2…+12.5: в vn
+                // входит проекция ПРОЕЗДНОЙ скорости (19 м/с) на наклон
+                // нормали ската (19·sin17°≈5.5 м/с фантома) + ω×r вращения.
+                // landDampT армится на КАЖДОМ air→ground (кроме мелкого хопса
+                // на роллерах) → на роллер-поле 20–60 кН импульсов, не
+                // связанных с ударом: каэтальта +8.8 м/с с мягкой посадки и
+                // кики крена ±10 рад/с («хаотично подпрыгивает»).
+                // Демпфер физически сопротивляется относительной скорости
+                // своей оси — это sDot (сжатие >0 → сила вверх, отбой <0 —
+                // вниз; тот же знак, что у ходового fd). Фантом ската и
+                // вращение в sDot не входят. k=6000 сохранён (эффект:
+                // CompDamp 2600→8600 в окне 0.25 с после касания).
+                double land = landWin ? (landDampT / 0.25) * 6000 * sDot : 0;
                 double floor = landWin ? -p.ForceMax : 0;
                 double total = M.Clamp(fs + fd + fb + land, floor, p.ForceMax);
                 frameForce = total;
@@ -170,15 +192,20 @@ namespace Vmx
                 // Реакция цепи (chain pull / anti-squat) — предварительная
                 // модель: под газом (T_net>0) давит зад рига вниз (сquat —
                 // нагрузка на заднюю шину растёт), под тормозом — разгружает
+                double chainF = 0;
                 if (!frontWheel)
                 {
-                    double chainF = VmxConfig.Cur.chainPull * chainTNet / Math.Max(0.05, VmxConfig.Cur.radiusR);
+                    chainF = VmxConfig.Cur.chainPull * chainTNet / Math.Max(0.05, VmxConfig.Cur.radiusR);
                     fz = Math.Max(0, fz + chainF);
                     total -= chainF;   // на раму: −n·chainF (вниз при тяге)
                     // ремонтка отбоя — тот же пол клампа, что и у переда
                     total = M.Clamp(total, floor, p.ForceMax);
                     frameForce = total;
                 }
+
+                // diag 23.12: компоненты силы этого шага (знак: + = на раму вверх)
+                if (frontWheel) { dbgFsF = fs; dbgFdF = fd; dbgFbF = fb; dbgLandF = land; dbgChainF = 0; }
+                else { dbgFsR = fs; dbgFdR = fd; dbgFbR = fb; dbgLandR = land; dbgChainR = chainF; }
 
                 // Приложение к раме в якоре (§7 «в корректных точках»)
                 rb.AddForceAtPosition(n * (float)total, anchor);

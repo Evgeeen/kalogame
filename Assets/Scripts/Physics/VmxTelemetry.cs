@@ -59,7 +59,10 @@ namespace Vmx
             // синхронизация с input-таймлайнами тестов), команды руля/крена
             // (до серво/шины — входы контроллера), крен/тангаж риг в градусах
             // (из dbg-полей VmxVehicle, те же что HUD) — В КОНЦЕ (64-68)
-            "step,inSteer,inLean,rollDeg,pitchDeg";
+            "step,inSteer,inLean,rollDeg,pitchDeg," +
+            // diag 23.12 (хаотичные подскоки): разложение силы подвески на
+            // компоненты (пружина/демпфер/отбойник/демпфер посадки/цепь), Н
+            "sfsF,sfdF,sfbF,sldF,scfF,sfsR,sfdR,sfbR,sldR,scfR";
 
         public static void Init(string teleout)
         {
@@ -176,6 +179,12 @@ namespace Vmx
             A(Sim.CurLean());
             A(v.dbgRoll);
             A(v.dbgPitch);
+            A(SuspensionSystem.dbgFsF); A(SuspensionSystem.dbgFdF);
+            A(SuspensionSystem.dbgFbF); A(SuspensionSystem.dbgLandF);
+            A(SuspensionSystem.dbgChainF);
+            A(SuspensionSystem.dbgFsR); A(SuspensionSystem.dbgFdR);
+            A(SuspensionSystem.dbgFbR); A(SuspensionSystem.dbgLandR);
+            A(SuspensionSystem.dbgChainR);
             sb.Length = sb.Length - 1;   // убрать запятую после последнего поля
             w.Write(sb.ToString());
             w.Write('\n');
