@@ -179,9 +179,34 @@ namespace Vmx
             double wMax = (vContact + D_DRIVE) / r;
             double wMin = vContact > 0 ? 0.0 : (vContact - (Math.Abs(vContact) + D_LOCK)) / r;
             ws.w = M.Clamp(ws.w, wMin, wMax);
+            ws.wLo = wMin; ws.wHi = wMax;   // задача 1: ApplyFx перекладёт клипы
             Advance(ws, dt);
 
             ws.loadN = loadN; ws.fx = fx; ws.kappa = kappa; ws.s = s;
+        }
+
+        // Задача 1 (24.12): СОГЛАСОВАННОСТЬ СИЛЫ ШИНЫ И ВРАЩЕНИЯ КОЛЕСА.
+        // Step интегрирует ω с нескомбинированным fx (эллипс трения
+        // CombineLatPriority считается ПОСЛЕ — fy зависит от α/пятна, не от
+        // fx, но цикл VmxVehicle ставит колесо раньше комбинации). При
+        // насыщении боковой (поворот+газ/торможение) эллипс режет fx до
+        // fxApp: рама получала fxApp, а угловой импульс колеса — от fx.
+        // Баланс импульса контакта нарушен: колесо замедлялось (разгонялось)
+        // сильнее, чем разгонялась рама. Здесь импульс ПЕРЕСЧИТЫВАЕТСЯ на
+        // приложенную силу: Δω = −(fxApp − fx)·r·dt/I — то же, что
+        // повторная интеграция ws.w с fxApp. Приоритет бокового
+        // CombineLatPriority не тронут, коэффициенты (STIFF/D_DRIVE/I) не
+        // менялись. fyApp в колесо не входит — момент от боковой силы
+        // отсутствует у обеих сторон модели (ось колеса).
+        // Вызывается VmxVehicle сразу после CombineLatPriority.
+        public static void ApplyFx(WheelState ws, double fxApplied,
+            double radius, double inertia, double dt)
+        {
+            if (!ws.contact) return;
+            double d = fxApplied - ws.fx;
+            if (d == 0.0) return;
+            ws.w = M.Clamp(ws.w - d * radius * dt / inertia, ws.wLo, ws.wHi);
+            ws.fx = fxApplied;
         }
 
         // Угол вращения + свёртка в ±2π (float-точность визуала при

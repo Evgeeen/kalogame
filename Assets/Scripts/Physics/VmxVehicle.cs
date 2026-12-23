@@ -783,6 +783,13 @@ namespace Vmx
                 double utilF = TireModel.Util(fxFApp, fyF, fxCapF, fyCapF);
                 TireModel.CombineLatPriority(ref fxRApp, ref fyR, fxCapR, fyCapR);
                 TireModel.CombineLatPriority(ref fxFApp, ref fyF, fxCapF, fyCapF);
+                // Задача 1 (24.12): та же продольная сила — колесу и раме.
+                // ω интегрирована с fx до эллипса; если комбинация его
+                // урезала — пересчитать угловой импульс на fxApp
+                // (WheelDynamics.ApplyFx), иначе колесо и рама получают
+                // разные силы контакта (несогласованный баланс импульса)
+                WheelDynamics.ApplyFx(whR, fxRApp, VmxConfig.Cur.radiusR, VmxConfig.Cur.inertiaR, dt);
+                WheelDynamics.ApplyFx(whF, fxFApp, VmxConfig.Cur.radiusF, VmxConfig.Cur.inertiaF, dt);
                 // drift для камеры/звука: фактическое превышение бокового
                 // предела (сила на насыщении кривой ≥98% пика), сглаженное —
                 // прежняя семантика «снос» для бота/HUD/звука

@@ -15,11 +15,16 @@ namespace Vmx
         public double fx;        // продольная сила в контакте, Н (+ = вперёд)
         public double kappa;     // продольное скольжение κ = (ω·r − v)/max(|v|, v_eps)
         public double s;         // доля скольжения 0..S_MAX (фасад для b.slip)
+        // Задача 1 (24.12): клипы ω этого шага (wMin..wMax из Step) —
+        // ApplyFx перекладывает их после коррекции импульса
+        public double wLo;
+        public double wHi;
 
         public void Reset()
         {
             w = 0; ang = 0; contact = false;
             loadN = 0; fx = 0; kappa = 0; s = 0;
+            wLo = 0; wHi = 0;
         }
     }
 }
