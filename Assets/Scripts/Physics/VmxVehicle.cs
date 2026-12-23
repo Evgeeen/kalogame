@@ -487,12 +487,18 @@ namespace Vmx
             // slip-аргумент (R2-1): доля скольжения каждого колеса (пред. шаг
             // WheelDynamics) — режет накопление cut под буксующим колесом
             // (петля самозакапывания в мокрой грязи, TerrainContact)
+            // Задача 2 (24.12): нагрузка грунта — РЕАЛЬНАЯ сила подвески (Н),
+            // не клампованная доля·m·g. Клампы loadF/loadR (0.05..0.85 /
+            // 0.15..0.95) — фасад игровых долей (телеметрия/washSl/гейты);
+            // замер 24.12: кламп активен на 14% шагов торможения и 24%
+            // поворота — grunt получал фантомную нагрузку (Σ 0.79→0.94 при
+            // торможении) и резал пик (2.25→1.80 в повороте)
             TerrainContactResult tcR = TerrainContact.Update(ctR,
                 gR ? hr.point.x : rb.position.x, gR ? hr.point.z : rb.position.z,
-                ctR ? b.loadR * rb.mass * 9.8 : 0, surf, dt, rb.mass, whR.s);
+                ctR ? SuspensionSystem.rear.fz : 0, surf, dt, rb.mass, whR.s);
             TerrainContactResult tcF = TerrainContact.Update(ctF,
                 gF ? hf.point.x : rb.position.x, gF ? hf.point.z : rb.position.z,
-                ctF ? b.loadF * rb.mass * 9.8 : 0, surf, dt, rb.mass, whF.s);
+                ctF ? SuspensionSystem.front.fz : 0, surf, dt, rb.mass, whF.s);
             // телеметрия (§13.2): колея под колёсами, осадка грунта под байком,
             // влажность в контакте — в CSV (rutDepthF/rutDepthR/sinkage/wetness)
             terRutF = tcF.sinkage; terRutR = tcR.sinkage;
@@ -678,8 +684,13 @@ namespace Vmx
                 double stiffS = tcR.stiffScale;
                 double slopeF = M.Clamp(1 - Math.Max(0, slF) * 0.35, 0.25, 1);
                 double muScaleR = muS * slopeF;
-                double fzF = b.loadF * massB * 9.8;
-                double fzR = b.loadR * massB * 9.8;
+                // Задача 2 (24.12): fz шин — РЕАЛЬНАЯ нормальная сила
+                // подвески (Н, SuspensionSystem.fz; пол m_u·g неподрессоренной
+                // массы — внутри SuspensionSystem; в воздухе 0). Load
+                // sensitivity Mu(Fz) в TireModel сама гасит завышенную тягу
+                // при больших Fz; клампы долей больше не искажают контакт
+                double fzF = SuspensionSystem.front.fz;
+                double fzR = SuspensionSystem.rear.fz;
                 // тормоз: 60/40; порог spdAbsE ≥ 0.4 — ниже толкает revF (как раньше)
                 bool brakeOn = brake && Math.Abs(spd) >= 0.4;
                 double tBrakeF = brakeOn ? WheelBrake.Torque(true, BRK, b.whAng, VmxConfig.Cur.radiusF, VmxConfig.Cur.radiusR) : 0;
