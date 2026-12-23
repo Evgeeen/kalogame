@@ -99,8 +99,8 @@ namespace Vmx
         // прыгал между ветвями синуса. Физически: сила проскальзывающей шины
         // монотонно спадает к уровню кинетического трения (Floor) — здесь же
         // и непрерывно на вершине (спад(κ_пик)=1=|Shape(κ_пик)|).
-        // Боковая Lateral оставлена на прежней CurveForce — гейты поворота/
-        // weave/торможения откалиброваны по ней (скоуп R2-9 — тяга).
+        // Боковая Lateral переведена на монотонный спад fix 23.12 (ниже) —
+        // |sin|-защёлка на спаде подпитывала мотание руля/крена на 20 м/с.
         public static double Longitudinal(double kappa, double fz, TireParameters p,
             double muScale, double stiffScale)
         {
@@ -120,11 +120,29 @@ namespace Vmx
             return d * sgn * mag;
         }
 
-        // Боковая сила F(α), Н. muLatScale — μ-масштаб покрытия
+        // Боковая сила F(α), Н. muLatScale — μ-масштаб покрытия.
+        // fix 23.12 (зеркало R2-9 для боковой): нисходящая ветка после вершины
+        // — МОНОТОННАЯ, а не защёлкивание |sin|. Замер (заезд игрока, t=24-34):
+        // при α 0.4-0.76 рад |sin| осциллирует между полом 0.55 и пиком 1.0 —
+        // сила то проваливается (52 Н), то всплывает, вместо гашения подпитывая
+        // колебание руля/крена (мотание на 20 м/с). Монотонный спад к кинетическому
+        // уровню (Floor) — физически корректно и одно-valued: равновесие единственно.
+        // Непрерывность на вершине: спад(α_пик)=Floor+(1−Floor)=1=|Shape(α_пик)|.
+        // Вершина α_пик=PeakBs/By≈0.129 рад (7.4°) при By=8,C=1.9,E=0.9 — не тронута.
         public static double Lateral(double alpha, double fz, TireParameters p, double muLatScale)
         {
             double d = MuLat(fz, p) * Math.Max(0, fz) * muLatScale;
-            double mag = CurveForce(alpha, p.By, p.C, p.E, p.Floor);
+            double b = p.By;
+            double mag;
+            double bsPeak = PeakBs(p.C, p.E);
+            if (Math.Abs(b * alpha) > bsPeak)
+            {
+                double al = Math.Abs(alpha);
+                double aPeak = bsPeak / Math.Max(1e-9, b);
+                mag = p.Floor + (1.0 - p.Floor) * Math.Exp(-(al - aPeak) / DescendKappa);
+                if (mag > 1.0) mag = 1.0;
+            }
+            else mag = Math.Abs(Shape(alpha, b, p.C, p.E));
             double sgn = alpha > 0 ? 1 : (alpha < 0 ? -1 : 0);
             return d * sgn * mag;
         }
