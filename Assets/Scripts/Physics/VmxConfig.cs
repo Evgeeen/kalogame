@@ -97,6 +97,16 @@ namespace Vmx
         // раньше края bугра. Та же прогрессивная схема в последних 3 см отбоя.
         public double suspTopOutR = 12000;
         public double suspTopOutZoneR = 0.03;
+        // Задача 4 (24.12): коэффициент демпфера посадки land = (landDampT/
+        // 0.25)·landDampK·sDot в окне 0.25 с после air→ground. 0 = ОТКЛЮЧЁН
+        // (дефолт 24.12 по A/B): land армился на КАЖДОМ air→ground (мелкие
+        // хопсы подъезда), одна и та же скорость хода давала разные силы
+        // по времени с касания; при отключении критерии приёмки выполнены:
+        // jump hops=0 rebound 1.01→0.92 м (отскок объясняется пружиной+
+        // RebDamp 12000+top-out), запуск с рампы честный (airPeak 5.86→
+        // 6.81 — land гасил пуск фантом-армингом), whoops/test15/replay
+        // не изменились (3 респавна в обоих). Ключ оставлен для возврата
+        public double landDampK = 0;
         // Кинематика линка (RearLinkage): motion ratio ds_shock/ds_wheel.
         // Дефолт 1.0 + LinkProg 0 — эквивалентность прямой пружине
         // (baseline 3в); реальная линковка (MR 0.55-0.65 + жёстче амортизатор)
@@ -740,6 +750,7 @@ namespace Vmx
             d.suspBumpstopR  = Chk(d.suspBumpstopR,  "suspBumpstopR",  d.suspBumpstopR,  def.suspBumpstopR,  0,    300000);
             d.suspTopOutR    = Chk(d.suspTopOutR,    "suspTopOutR",    d.suspTopOutR,    def.suspTopOutR,    0,    100000);
             d.suspTopOutZoneR = Chk(d.suspTopOutZoneR, "suspTopOutZoneR", d.suspTopOutZoneR, def.suspTopOutZoneR, 0.005, 0.15);
+            d.landDampK      = Chk(d.landDampK,      "landDampK",      d.landDampK,      def.landDampK,      0,    50000);
             d.suspUnsprungR  = Chk(d.suspUnsprungR,  "suspUnsprungR",  d.suspUnsprungR,  def.suspUnsprungR,  1.0,  60.0);
             d.suspMotionRatioR = Chk(d.suspMotionRatioR, "suspMotionRatioR", d.suspMotionRatioR, def.suspMotionRatioR, 0.1, 2.0);
             d.suspLinkProgR    = Chk(d.suspLinkProgR,    "suspLinkProgR",    d.suspLinkProgR,    def.suspLinkProgR,    0,  10);
