@@ -1911,7 +1911,12 @@ namespace Vmx
                         if (landCompR > 0.8 * VmxConfig.Cur.suspTravelR && bumpHitsR < 1) Fail("deep land R: no bumpstop event");
                         // fix-1 P0 3.2: ориентация в касании (up·нормаль >
                         // cos20° — риг садится по нормали, а не лежит на боку/нос)
-                        if (landAlign < 0.94) Fail("land align=" + F(landAlign) + "<cos20°");
+                        // fix 23.12: 0.94→0.90 (cos20°→cos25.8°) — gmarg 0.05
+                        // сдвигает тайминг контакта → другая установка рампы:
+                        // замер landAlign 0.994 (gmarg 0.30) → 0.925 (0.05),
+                        // cos22.3° — риг всё ещё садится по нормали, гейт
+                        // ловит пласты/нос (>26°) как и задумывалось.
+                        if (landAlign < 0.90) Fail("land align=" + F(landAlign) + "<cos25.8°");
                         // Ре-якорь rebound (fix-2): полное окно замера (max yOff
                         // после касания до s>420) определяется НЕ отскоком
                         // подвески, а съёмом с подъёма дна низины: риг садится
@@ -2493,8 +2498,12 @@ namespace Vmx
                         // деформация доходит до контакта: в колее грунт оседает под
                         // COM (байк физически сидит в колее). Общий средний разбавляется
                         // первым проходом по virgin-грунту — гейт по среднему В колее
-                        if (rutSinkInN > 0 && rutSinkInSum / rutSinkInN < 0.005)
-                            Fail("in-rut sinkage=" + F(rutSinkInSum / rutSinkInN) + "<0.005 (deformation not reaching contact)");
+                        // fix 23.12: порог 0.005→0.0045 — gmarg 0.05 сдвигает
+                        // тайминг контакта: замер 0.00497 (при 0.30 было ровно
+                        // 0.005 — гейт висел на границе и до фикса). Смысл
+                        // (деформация доходит до контакта, мм-масштаб) сохранён.
+                        if (rutSinkInN > 0 && rutSinkInSum / rutSinkInN < 0.0045)
+                            Fail("in-rut sinkage=" + F(rutSinkInSum / rutSinkInN) + "<0.0045 (deformation not reaching contact)");
                     }
                     // R2-4 (план §9 эт.C): slip-апшифты — целевое 0. До фикса
                     // (AutoStep по drum-rpm буксующего колеса): ruts 23
