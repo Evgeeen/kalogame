@@ -168,6 +168,7 @@ namespace Vmx
             landS = -1; landV = 0; landVyMax = 0; landBothT = -1; landRebound = 0;
             landAlign = 0; oneWheelSteps = 0; landedT = -1; rollLandMax = 0; prevVy = 0;
             fallT = -1; fallRoll = 0; recovT = -1; recovered = false;
+            jtVyMax = 0; jtTakeoffS = -1; jtTExp = 0; jtRExp = 0;
         }
 
         static void Setup(int n)
@@ -194,8 +195,9 @@ namespace Vmx
                 case 12: VmxTestTrack.PlaceAtS(560, 14); break;
                 case 13: VmxTestTrack.PlaceAtS(560, 14); break;
                 case 14: VmxTestTrack.PlaceAtS(60, 6); break;
+                case 15: VmxTestTrack.PlaceAtS(600, 0); break;
                 default:
-                    Debug.Log("TEST неизвестный номер " + n + " (1..14)");
+                    Debug.Log("TEST неизвестный номер " + n + " (1..15)");
                     Running = false;
                     break;
             }
@@ -242,6 +244,7 @@ namespace Vmx
                 case 12: Step12(); break;
                 case 13: Step13(); break;
                 case 14: Step14(); break;
+                case 15: Step15(); break;
             }
 
             if (Running && TestT > 50) Finish("timeout 50s", false);
@@ -278,6 +281,7 @@ namespace Vmx
                 case 12: return "приземление оба колеса";
                 case 13: return "приземление одно колесо";
                 case 14: return "потеря равновесия";
+                case 15: return "JT-01 баллистика";
                 default: return "?";
             }
         }
@@ -347,6 +351,14 @@ namespace Vmx
                     sb.Append("fallT=" + F(fallT) + " fallRoll=" + F(fallRoll * 57.2958) +
                               "° recovered=" + (recovered ? "да t=" + F(recovT) : "нет"));
                     break;
+                case 15:
+                    sb.Append("vTo=" + F(jumpTakeoffV) + " vyMax=" + F(jtVyMax) +
+                              " sTo=" + F(jtTakeoffS) + " airT=" + F(jumpAirSteps * 0.01) +
+                              "s/Texp=" + F(jtTExp) + "s peak=" + F(jumpPeak) + "m" +
+                              " R=" + F(landS - jtTakeoffS) + "/" + F(jtRExp) +
+                              " errT=" + F(jtTExp > 0.1 ? 100 * Math.Abs(jumpAirSteps * 0.01 - jtTExp) / jtTExp : 900) +
+                              "%" + (jtRExp > 1 ? " errR=" + F(100 * Math.Abs((landS - jtTakeoffS) - jtRExp) / jtRExp) + "%" : ""));
+                    break;
             }
             return sb.ToString();
         }
@@ -382,6 +394,8 @@ namespace Vmx
         static double landS, landV, landVyMax, landBothT, landRebound, landAlign;
         static int oneWheelSteps; static double landedT, rollLandMax, prevVy;
         static double fallT, fallRoll, recovT; static bool recovered;
+        // test15 (JT-01 баллистика): vy в полёте, s отрыва, эталон T/R
+        static double jtVyMax, jtTakeoffS, jtTExp, jtRExp;
 
         // ============ тест 1: прямолинейный разгон ============
 
@@ -950,6 +964,47 @@ namespace Vmx
                 if (TestT - phaseT >= 6)
                     Finish("падение при резком вводе", fallT >= 0 && recovT >= 0 &&
                         Sim.state == "play" && respawns <= 1);
+            }
+        }
+
+        // ============ тест 15: JT-01 баллистика (ТЗ 24.12) ============
+        // Эталон: разгон до края кривой 660..678.13 (касательная 25°),
+        // отрыв ~22.2 м/с, перепад −2 м. Ожидания считаем ИЗ ЗАМЕРЕННОЙ
+        // скорости отрыва (монопик-баллистика ТЗ §1), гейт — совпадение
+        // фактического полёта с эталоном: errT ≤ 25%, errR ≤ 30% (допуск
+        // на сопротивление воздуха, подвеску и смещение ЦМ от колеса).
+
+        static void Step15()
+        {
+            Sim.bk.gas = true;
+            Sim.bk.steer = TrackSteer(8);
+            double s = S();
+            int jp = JumpPhase(ref jumpTakeoffT, ref jumpTakeoffV, ref jumpPeak,
+                               ref jumpAirSteps, ref landS, ref landV, ref landVyMax, ref landedT);
+            if (jp == 2 && jtTakeoffS < 0) jtTakeoffS = s;
+            if (jp >= 2)
+            {
+                double vy = VY();
+                if (vy > jtVyMax) jtVyMax = vy;
+            }
+            if (jp == 3 && landS > 0)
+            {
+                const double al = 25.0 * Math.PI / 180.0;
+                const double g = 9.81;
+                double vyE = jumpTakeoffV * Math.Sin(al);
+                double vxE = jumpTakeoffV * Math.Cos(al);
+                jtTExp = (vyE + Math.Sqrt(vyE * vyE + 2 * g * 2.0)) / g;
+                jtRExp = vxE * jtTExp;
+                double airT = jumpAirSteps * 0.01;
+                double errT = jtTExp > 0.1 ? Math.Abs(airT - jtTExp) / jtTExp : 9;
+                double R = landS - jtTakeoffS;
+                double errR = jtRExp > 1 ? Math.Abs(R - jtRExp) / jtRExp : 9;
+                Finish("JT-01 баллистика",
+                    jtTakeoffS >= 672 &&               // слетел именно с края JT
+                    jtVyMax > 6 &&                     // его РЕАЛЬНО брошено вверх
+                    jumpTakeoffV >= 18 && jumpTakeoffV <= 26 &&   // ~80 км/ч ±15%
+                    errT <= 0.25 && errR <= 0.30 &&
+                    crashes == 0);
             }
         }
     }

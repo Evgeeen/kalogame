@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Батарея PhysicsTestTrack (ТЗ этапа 4): тесты 1..14 одним прогоном каждого
+# Батарея PhysicsTestTrack (ТЗ этапа 4): тесты 1..15 одним прогоном каждого
 # на отдельный лог плеера. RESULT-строка извлекается из -logFile, PASS/FAIL —
 # по токену в ней же. Опции: по每条ру тесту — CSV-телеметрия (--tele 1) и
 # покадровые снимки (--vid ДИР, склейка Tools/vmx-gif.sh).
@@ -8,12 +8,12 @@
 #   Tools/vmx-tests.sh [--tests "1,2,..."] [--out ДИР] [--timeout СЕК]
 #                      [--binary /путь/VmxGame] [--cfg /путь.json]
 #                      [--tele 1] [--vid] [--videevery N]
-# По умолчанию: все 14 тестов, timeout 120, телеметрия и видео выкл.
+# По умолчанию: все 15 тестов, timeout 120, телеметрия и видео выкл.
 # Выход: $OUT/summary.txt (таблица + итог), exit 0 если все PASS, 1 если есть FAIL.
 set -u
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$PROJ/build/linux/VmxGame"
-TESTS="1,2,3,4,5,6,7,8,9,10,11,12,13,14"
+TESTS="1,2,3,4,5,6,7,8,9,10,11,12,13,14,15"
 OUT="/tmp/vmx-tests"
 TMO=120
 CFG=""

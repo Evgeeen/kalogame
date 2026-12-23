@@ -54,6 +54,8 @@ namespace Vmx
         public const double S_WHOOPS0 = 490, S_WHOOPS1 = 570;
         public const double S_KICK0 = 580, S_KICK1 = 596, S_LIP_END = 604;
         public const double S_LAND_END = 650;
+        // JT-01 эталон (ТЗ): кривая разгона 660..678.13, касательная 25° на краю
+        public const double S_JT0 = 660, S_JT1 = 678.13;
         // пятно SAND (тест 8)
         public const double S_SAND0 = 238, S_SAND1 = 262, SAND_LAT = 14;
 
@@ -152,6 +154,17 @@ namespace Vmx
             if (s >= S_KICK1 && s < S_LIP_END) h += 2.4 + (-2.8) * M.Sstep((s - S_KICK1) / (S_LIP_END - S_KICK1));
             else if (s >= S_LIP_END && s < S_LAND_END) h += -0.4;
             else if (s >= S_LAND_END && s < S_LAND_END + 10) h += -0.4 * (1 - M.Sstep((s - S_LAND_END) / 10));
+            // JT-01 (ТЗ прыжков, 24.12): эталонный трамплин — кривая разгона
+            // 660..678.13 (гориз. 18.13 м, подъём 2 м, касательная на краю
+            // tan25°=0.466: h=2·u^4.22 даёт h'(1)=0.466), обрыв 678.13..682
+            // (2→0), посадочная площадка = базовый 0 (перепад −2 м к краю).
+            if (s >= S_JT0 && s < S_JT1)
+            {
+                double u = (s - S_JT0) / (S_JT1 - S_JT0);
+                h += 2.0 * Math.Pow(u, 4.22);
+            }
+            else if (s >= S_JT1 && s < S_JT1 + 4)
+                h += 2.0 * (1 - M.Sstep((s - S_JT1) / 4));
             return h;
         }
 

@@ -33,6 +33,8 @@ namespace Vmx
         public double RebDamp;
         public double Travel;
         public double BumpstopRate;
+        public double TopOut;        // top-out проставка, Н (полное вовлечение; 0=выкл)
+        public double TopOutZone;    // зона проставки отбоя, м
         public double UnsprungMass;
         public double MotionRatio;   // зад: >0; перед всегда 1
         public double LinkProg;      // зад: прогрессия линка; перед 0
@@ -51,6 +53,8 @@ namespace Vmx
             p.RebDamp = front ? c.suspRebDampF : c.suspRebDampR;
             p.Travel = front ? c.suspTravelF : c.suspTravelR;
             p.BumpstopRate = front ? c.suspBumpstopF : c.suspBumpstopR;
+            p.TopOut = front ? c.suspTopOutF : c.suspTopOutR;
+            p.TopOutZone = front ? c.suspTopOutZoneF : c.suspTopOutZoneR;
             p.UnsprungMass = front ? c.suspUnsprungF : c.suspUnsprungR;
             p.MotionRatio = front ? 1.0 : c.suspMotionRatioR;
             p.LinkProg = front ? 0.0 : c.suspLinkProgR;

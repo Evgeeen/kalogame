@@ -63,6 +63,16 @@ namespace Vmx
         public double suspTravelF = 0.65;     // ход подвески, м
         public double suspBumpstopF = 24000;  // отбойник, Н (квадратичный рост в последних 20% хода)
         public double suspUnsprungF = 12.0;   // неподрессоренная масса, кг (колесо+ступичный узел)
+        // Top-out проставка (fix 24.12, полёт после бугра): на отбое (s→0)
+        // жёсткий клип Release всей сжатой пружины в отскок — раму подкидывает
+        // ЗАМЕТНО до края рампы/бугра (замер: взлёт s=310.4-311.1 при краю
+        // s=312; suspR выбит 0.27-0.31 на рампе, топ 0.000, vy 6.5 м/с).
+        // Прогрессивная проставка в последних TopOutZone метрах отбоя:
+        // F = −TopOut·((zone−s)/zone)² при sDot<0 — гасит выстрел пружины,
+        // риг докатывается до края. Статический sag (0.06-0.07) вне зоны —
+        // не трогается. 0 = выкл (baseline).
+        public double suspTopOutF = 12000;    // проставка переда, Н (полное вовлечение)
+        public double suspTopOutZoneF = 0.03; // зона проставки, м отбоя
         // Задний маятник (пружина/демпфер на амортизаторе, связь — линк)
         // fix 23.12 (подскоки после приземления): жёсткая пружина 12000 не
         // сминалась на удар с рампы (сброс ~6 м, vy≈−9.5 м/с) — энергия
@@ -82,6 +92,11 @@ namespace Vmx
         public double suspTravelR = 0.65;     // ход подвески колеса, м
         public double suspBumpstopR = 24000;  // отбойник, Н
         public double suspUnsprungR = 14.0;   // неподрессоренная масса, кг (с цепью/звездой тяжелее)
+        // Top-out проставка зада (см. suspTopOutF): на рампе s=0.27-0.31 при
+        // ходе 0.65 — зад бьёт в отбойник, разрядка выбивает риг в отскок
+        // раньше края bугра. Та же прогрессивная схема в последних 3 см отбоя.
+        public double suspTopOutR = 12000;
+        public double suspTopOutZoneR = 0.03;
         // Кинематика линка (RearLinkage): motion ratio ds_shock/ds_wheel.
         // Дефолт 1.0 + LinkProg 0 — эквивалентность прямой пружине
         // (baseline 3в); реальная линковка (MR 0.55-0.65 + жёстче амортизатор)
@@ -713,6 +728,8 @@ namespace Vmx
             d.suspRebDampF   = Chk(d.suspRebDampF,   "suspRebDampF",   d.suspRebDampF,   def.suspRebDampF,   10,   50000);
             d.suspTravelF    = Chk(d.suspTravelF,    "suspTravelF",    d.suspTravelF,    def.suspTravelF,    0.10, 1.50);
             d.suspBumpstopF  = Chk(d.suspBumpstopF,  "suspBumpstopF",  d.suspBumpstopF,  def.suspBumpstopF,  0,    300000);
+            d.suspTopOutF    = Chk(d.suspTopOutF,    "suspTopOutF",    d.suspTopOutF,    def.suspTopOutF,    0,    100000);
+            d.suspTopOutZoneF = Chk(d.suspTopOutZoneF, "suspTopOutZoneF", d.suspTopOutZoneF, def.suspTopOutZoneF, 0.005, 0.15);
             d.suspUnsprungF  = Chk(d.suspUnsprungF,  "suspUnsprungF",  d.suspUnsprungF,  def.suspUnsprungF,  1.0,  60.0);
             d.suspSpringR    = Chk(d.suspSpringR,    "suspSpringR",    d.suspSpringR,    def.suspSpringR,    100,  200000);
             d.suspProgR      = Chk(d.suspProgR,      "suspProgR",      d.suspProgR,      def.suspProgR,      0,    10);
@@ -721,6 +738,8 @@ namespace Vmx
             d.suspRebDampR   = Chk(d.suspRebDampR,   "suspRebDampR",   d.suspRebDampR,   def.suspRebDampR,   10,   50000);
             d.suspTravelR    = Chk(d.suspTravelR,    "suspTravelR",    d.suspTravelR,    def.suspTravelR,    0.10, 1.50);
             d.suspBumpstopR  = Chk(d.suspBumpstopR,  "suspBumpstopR",  d.suspBumpstopR,  def.suspBumpstopR,  0,    300000);
+            d.suspTopOutR    = Chk(d.suspTopOutR,    "suspTopOutR",    d.suspTopOutR,    def.suspTopOutR,    0,    100000);
+            d.suspTopOutZoneR = Chk(d.suspTopOutZoneR, "suspTopOutZoneR", d.suspTopOutZoneR, def.suspTopOutZoneR, 0.005, 0.15);
             d.suspUnsprungR  = Chk(d.suspUnsprungR,  "suspUnsprungR",  d.suspUnsprungR,  def.suspUnsprungR,  1.0,  60.0);
             d.suspMotionRatioR = Chk(d.suspMotionRatioR, "suspMotionRatioR", d.suspMotionRatioR, def.suspMotionRatioR, 0.1, 2.0);
             d.suspLinkProgR    = Chk(d.suspLinkProgR,    "suspLinkProgR",    d.suspLinkProgR,    def.suspLinkProgR,    0,  10);

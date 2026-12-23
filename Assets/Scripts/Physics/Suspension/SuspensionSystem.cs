@@ -180,8 +180,21 @@ namespace Vmx
                 // вращение в sDot не входят. k=6000 сохранён (эффект:
                 // CompDamp 2600→8600 в окне 0.25 с после касания).
                 double land = landWin ? (landDampT / 0.25) * 6000 * sDot : 0;
+                // Top-out проставка (fix 24.12): в последних TopOutZone метрах
+                // отбоя (s→0) прогрессивная сила ПРОТИВ отбоя — гасит выстрел
+                // разряженной пружины, который подкидывал риг раньше края
+                // рампы/бугра (замер: взлёт s=310.4-311.1 при краю 312,
+                // suspR 0.27-0.31 → топ 0.000, vy 6.5). Знак «−» — тянет раму
+                // вниз (сопротивляется сжатию... точнее отбою): при sDot>=0
+                // проставка не работает (она только на ход ОТБОЯ).
+                double ftop = 0;
+                if (p.TopOut > 0 && s < p.TopOutZone && sDot < 0)
+                {
+                    double xt = (p.TopOutZone - s) / p.TopOutZone;
+                    ftop = -p.TopOut * xt * xt;
+                }
                 double floor = landWin ? -p.ForceMax : 0;
-                double total = M.Clamp(fs + fd + fb + land, floor, p.ForceMax);
+                double total = M.Clamp(fs + fd + fb + land + ftop, floor, p.ForceMax);
                 frameForce = total;
 
                 // Нагрузка шины: F_z = сила через подвеску + инерция
