@@ -39,11 +39,23 @@ namespace Vmx
         // Момент на заднем колесе (тяга − тормоз), Н·м — ставится VmxVehicle
         public static double chainTNet;
 
+        // Задача 3 (24.12): отложенная реакция цепи зада. Задняя подвеска
+        // в Step считает всё КРОМЕ chainF (момент этого шага ещё не
+        // посчитан — цикл: подвеска→fz→tCapBrake→tBrake→chain), VmxVehicle
+        // после chainTNet = tDriveR + tBrakeR вызывает FinishRear — и
+        // реакция приходит в ТОМ ЖЕ шаге (прежний лаг 10 мс: chainTNet
+        // шага N читался подвеской на шаге N+1)
+        static bool rearPend;
+        static Rigidbody rearRb;
+        static Vector3 rearAnchor, rearN;
+        static double rearTotal, rearFz, rearFloor;
+
         public static void Reset()
         {
             front.Reset();
             rear.Reset();
             chainTNet = 0;
+            rearPend = false;
         }
 
         // Шаг подвески одного колеса. Возвращает нормальную скорость удара vn
@@ -56,6 +68,7 @@ namespace Vmx
             Vector3 anchor, Vector3 hitPoint, double dist, bool contact,
             double lrest, double dt, double landDampT)
         {
+            if (!frontWheel) rearPend = false;   // задача 3: свежий шаг — нет старого pend
             SuspensionParameters p = SuspensionParameters.FromConfig(frontWheel);
             RearLinkage link = frontWheel ? default(RearLinkage) : RearLinkage.FromConfig();
             // Направление силы — из сглаженной нормали gSusp (та же, что в
@@ -207,26 +220,28 @@ namespace Vmx
                 // пропало без пола, с m_u·g≈118/137 Н восстановлено)
                 fz = Math.Max(p.UnsprungMass * 9.8, total + p.UnsprungMass * aSm);
 
-                // Реакция цепи (chain pull / anti-squat) — предварительная
-                // модель: под газом (T_net>0) давит зад рига вниз (сquat —
-                // нагрузка на заднюю шину растёт), под тормозом — разгружает
-                double chainF = 0;
+                // Реакция цепи (chain pull / anti-squat). Задача 3 (24.12):
+                // для зада сила ОТКЛАДЫВАЕТСЯ (rearPend) — момент этого
+                // шага считается после подвески (цикл подвеска→fz→tCap→
+                // tBrake→chain); FinishRear добавляет chainF и прикладывает
+                // силу в ТОМ ЖЕ шаге. Прежний вариант брал chainTNet
+                // ПРЕДЫДУЩЕГО шага (лаг 10 мс) — здесь же его не читаем
                 if (!frontWheel)
                 {
-                    chainF = VmxConfig.Cur.chainPull * chainTNet / Math.Max(0.05, VmxConfig.Cur.radiusR);
-                    fz = Math.Max(0, fz + chainF);
-                    total -= chainF;   // на раму: −n·chainF (вниз при тяге)
-                    // ремонтка отбоя — тот же пол клампа, что и у переда
-                    total = M.Clamp(total, floor, p.ForceMax);
+                    rearPend = true;
+                    rearRb = rb; rearAnchor = anchor; rearN = n;
+                    rearTotal = total; rearFz = fz; rearFloor = floor;
+                    // до FinishRear состояние недёт ПРЕД-цепные значения
                     frameForce = total;
                 }
 
                 // diag 23.12: компоненты силы этого шага (знак: + = на раму вверх)
                 if (frontWheel) { dbgFsF = fs; dbgFdF = fd; dbgFbF = fb; dbgLandF = land; dbgChainF = 0; }
-                else { dbgFsR = fs; dbgFdR = fd; dbgFbR = fb; dbgLandR = land; dbgChainR = chainF; }
+                else { dbgFsR = fs; dbgFdR = fd; dbgFbR = fb; dbgLandR = land; }
 
-                // Приложение к раме в якоре (§7 «в корректных точках»)
-                rb.AddForceAtPosition(n * (float)total, anchor);
+                // Приложение к раме в якоре (§7 «в корректных точках»);
+                // зад — в FinishRear (после момента этого шага)
+                if (frontWheel) rb.AddForceAtPosition(n * (float)total, anchor);
             }
 
             // NaN-страховка: испорченное состояние — сброс угла
@@ -257,6 +272,30 @@ namespace Vmx
                 r.hPrev = hPrev; r.vPrev = vPrev; r.aSm = aSm; r.hasHist = hasHist;
             }
             return contact ? vn : 0;
+        }
+
+        // Задача 3 (24.12): завершение задней подвески ТЕКУЩЕГО шага —
+        // реакция цепи из chainTNet этого шага (VmxVehicle ставит
+        // chainTNet = tDriveR + tBrakeR; tBrakeR отрицателен — тормоз
+        // РАЗГРУЖАЕТ зад, прежний знак «−tBrakeR» переворачивал его в
+        // squat), затем приложение силы к раме. Знаки: тяга (chainTNet>0)
+        // → chainF>0: fz растёт (squat), на раму −n·chainF (вниз);
+        // сброс/тормоз (chainTNet<0) → reverse. Парность: момент на колесе
+        // (WheelDynamics tnet) и реакция на раму — одна и та же сила,
+        // анти-скват не создаёт энергию (виртуальная работа пары).
+        // Прежний лаг 10 мс (chainTNet шага N→подвеска шага N+1) устранён.
+        // Вызывается VmxVehicle сразу после записи chainTNet.
+        public static void FinishRear()
+        {
+            if (!rearPend) return;
+            rearPend = false;
+            double chainF = VmxConfig.Cur.chainPull * chainTNet / Math.Max(0.05, VmxConfig.Cur.radiusR);
+            double fz = Math.Max(0, rearFz + chainF);
+            double total = M.Clamp(rearTotal - chainF, rearFloor, VmxConfig.Cur.suspForceMax);
+            rear.fz = fz;
+            rear.frameForce = total;
+            dbgChainR = chainF;
+            rearRb.AddForceAtPosition(rearN * (float)total, rearAnchor);
         }
     }
 }

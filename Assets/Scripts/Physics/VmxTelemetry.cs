@@ -62,7 +62,10 @@ namespace Vmx
             "step,inSteer,inLean,rollDeg,pitchDeg," +
             // diag 23.12 (хаотичные подскоки): разложение силы подвески на
             // компоненты (пружина/демпфер/отбойник/демпфер посадки/цепь), Н
-            "sfsF,sfdF,sfbF,sldF,scfF,sfsR,sfdR,sfbR,sldR,scfR";
+            "sfsF,sfdF,sfbF,sldF,scfF,sfsR,sfdR,sfbR,sldR,scfR," +
+            // задача 3 (24.12): момент на заднем колесе этого шага
+            // (tDriveR+tBrakeR, Н·м) — сверка задержки chainF (scfR)
+            "chainTNet";
 
         public static void Init(string teleout)
         {
@@ -185,6 +188,7 @@ namespace Vmx
             A(SuspensionSystem.dbgFsR); A(SuspensionSystem.dbgFdR);
             A(SuspensionSystem.dbgFbR); A(SuspensionSystem.dbgLandR);
             A(SuspensionSystem.dbgChainR);
+            A(SuspensionSystem.chainTNet);
             sb.Length = sb.Length - 1;   // убрать запятую после последнего поля
             w.Write(sb.ToString());
             w.Write('\n');

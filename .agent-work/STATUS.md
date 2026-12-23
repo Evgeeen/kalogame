@@ -272,12 +272,24 @@ SuspensionSystem.Step F/R (419-420, читает chainTNet ПРЕДЫДУЩЕГ�
 engine.Step (579, от whR.w пред. шага) → tBrakeR клампится tCapR по fz
 ЭТОГО шага (692) → chainTNet = tDriveR−tBrakeR (715) → WheelDynamics
 (723). Цикл: подвеска→fz→tCap→tBrake→chain→подвеска.
-ПЛАН ФИКСА: разrear-подвеску на два прохода — PreStep (геометрия, fz без
-цепи) → VmxVehicle считает tBrakeR/tDriveR этого шага → FinishRear
-(chainF = chainPull·chainTNet(этот шаг)/r, добавка к fz и −к раме).
-Знаки: тяга (chainTNet>0) → squat (fz растёт, рама вниз); сброс/тормоз —
-разгрузка. Проверить Opposed-силы (анти-скват не добавляет энергию).
-СТАТУС: не начата (после №2)
+СТАТУС: РЕАЛИЗОВАН (24.12). Сплит: SuspensionSystem.Step(зад) откладывает
+реакцию (rearPend: total/fz/floor/anchor/n), VmxVehicle после записи
+chainTNet вызывает FinishRear — chainF и приложение силы В ТОМ ЖЕ шаге.
+ЗНАК ИСПРАВЛЕН: tBrakeR отрицателен (WheelBrake «тормоз отрицателен»),
+прежняя формула tDriveR−tBrakeR при торможении давала chainF>0 (squat
+вместо разгрузки); стало tDriveR+tBrakeR (знаковая сумма).
+ПРЕДЕЛ явного цикла (задокументировано): ёмкость тормоза tCap этого шага
+считается по ПРЕД-цепному fz — обратная связь chain→grip одношаговая
+(иначе циклическая зависимость); на раму и состояние подвески реакция
+приходит в текущем шаге.
+ПРОВЕРКА (chainPull=0.10, тест-конфиг /tmp/opencode/chainpull.json,
+seed 754097, телеметрия+новая колонка chainTNet): scfR(t) ==
+chainPull·chainTNet(t)/r — 0 расхождений на всех шагах accel/brake/
+enginebrake/shift (ЛАГ 0, был 1); знаки: brake-шаги scfR<0 350/360,
+газ-шаги scfR>0 (squat/разгрузка по документированному intent).
+chainPull=0 (прод): chainF≡0 → поведение не должно измениться —
+регрессия battery+tests в прогоне.
+СТАТУС: реализован, ждём регрессию → коммит
 
 ### №4 (ВЫСОКИЙ) — дополнительный демпфер приземления landDampT
 Файл: SuspensionSystem.cs Step(): land = landWin·(landDampT/0.25)·6000·sDot.
@@ -341,3 +353,5 @@ fzR, fxR, аэро-съедение; отдельно проверить maxSpd 
 tests 5/6/7/14/15 5/5 PASS (seed 754097). Гейты перекалиброваны с
 замерами: brake locku 4.5%→6% (19/345=5.5%, brakeDist 39.6→38.2 м —
 улучшение), test7 csLatMax 22→24 (22.84 м при recover 2.58 с).
+РЕГРЕССИЯ №3 (chainPull=0, прод): battery 12/12, tests 5/6/7/14/15
+5/5 PASS — поведение не изменилось (chainF≡0), как и预期. Коммит.

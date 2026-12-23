@@ -720,10 +720,16 @@ namespace Vmx
                     if (whF.kappa < -VmxConfig.Cur.absSlipTarget) tBrakeF *= VmxConfig.Cur.absRelease;
                     if (whR.kappa < -VmxConfig.Cur.absSlipTarget) tBrakeR *= VmxConfig.Cur.absRelease;
                 }
-                // Реакция цепи (этап 3в): момент на заднем колесе для chain
-                // pull следующего шага подвески (лаг 10 мс — подвеска в цикле
-                // выше). Предварительная модель, калибровать на этапе 11
-                SuspensionSystem.chainTNet = tDriveR - tBrakeR;
+                // Реакция цепи (этап 3в / задача 3 24.12): момент на заднем
+                // колесе для подвески ЭТОГО шага — знаковая сумма
+                // tDriveR + tBrakeR (tBrakeR отрицателен: тормоз РАЗГРУЖАЕТ
+                // зад; прежний знак «−tBrakeR» переворачивал его в squat —
+                // контрзнак к документированному intent «под тормозом
+                // разгружает»). FinishRear прикладывает реакцию в том же
+                // шаге (устранён лаг 10 мс: chainTNet шага N читался
+                // подвеской на шаге N+1)
+                SuspensionSystem.chainTNet = tDriveR + tBrakeR;
+                SuspensionSystem.FinishRear();
                 bool sand = surf == World.SAND;
                 // каждое колесо — по своему контакту (курга: перед в воздухе —
                 // свободное вращение, зад тянет); предел F_x — кривая шины.
