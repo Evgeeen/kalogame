@@ -130,6 +130,9 @@ namespace Vmx
         // итер. 5: телеметрия для dbg-панели HUD
         public int dbgSurf = -1;
         public bool dbgGrounded;
+        // diag 24.12 (реф прыжка): попёльные флаги контакта — разбор
+        // момента отрыва (какое колесо и при каком s теряет грунт)
+        public bool dbgCtF, dbgCtR;
         public double dbgLongF, dbgSuspFF, dbgSuspRF, dbgRoll, dbgPitch;
         // Шины (этап 3б): углы постановки и силы контакта — телеметрия CSV
         public double dbgAlphaF, dbgAlphaR;
@@ -903,6 +906,7 @@ namespace Vmx
             }
             // итер. 5: телеметрия для dbg-панели HUD (ТЗ п.7)
             dbgSurf = surf; dbgGrounded = grounded; dbgLongF = longF;
+            dbgCtF = ctF; dbgCtR = ctR;
             Vector3 dbgF = rb.transform.forward, dbgRt = rb.transform.right;
             dbgPitch = Math.Asin(M.Clamp((double)dbgF.y, -1, 1)) * 180 / Math.PI;
             dbgRoll = Math.Asin(M.Clamp((double)dbgRt.y, -1, 1)) * 180 / Math.PI;

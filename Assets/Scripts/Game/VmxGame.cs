@@ -70,6 +70,12 @@ namespace Vmx
         PropHash propHash = new PropHash();
         Material chunkMat;
         Transform bikeGrp, riderGrp, bikeFrame, frontWheel, rearWheel, faceGrp, bodyGrp;
+        // GLB-модели (запрос 24.12): tarn450_bike + rider63; g* — анимируемые
+        // узлы байка (рюль/колёса), gSteerRest — заводской наклон рулевой
+        GlbPart bikeGlb, riderGlb;
+        Transform gSteer, gFw, gRw;
+        Quaternion gSteerRest = Quaternion.identity;
+        float camLogT;
         GameObject cacheGo;
         bool ready;
         // текст ошибки построения мира: в WebGL Application.Quit ничего не
@@ -773,6 +779,16 @@ namespace Vmx
             // чтобы работать и в полигоне VmxLabScene, не только здесь
             // скриншот для ревью (hash snap=/path.png): после прогрузки мира,
             // frame 3 ещё пустой — ждём состояние play
+            // отладка вида: позиция камеры раз в секунду (проверка «камера
+            // под землёй» при чёрных кадрах, 24.12)
+            if (cam != null && Sim.state == "play" && Time.realtimeSinceStartup - camLogT > 1.0)
+            {
+                camLogT = Time.realtimeSinceStartup;
+                Vector3 cp = cam.transform.position;
+                Debug.Log("CAMDBG t=" + Time.realtimeSinceStartup.ToString("F2") +
+                          " cam=" + cp.x.ToString("F2") + "," + cp.y.ToString("F2") + "," + cp.z.ToString("F2") +
+                          " fwd=" + cam.transform.forward + " up=" + cam.transform.up);
+            }
             if (SnapPath.Length > 0 && Sim.state == "play" && !snapDone)
             {
                 snapDone = true;
@@ -1550,6 +1566,51 @@ namespace Vmx
                 faceGrp.gameObject.AddComponent<MeshRenderer>().sharedMaterial = fm;
                 faceGrp.localPosition = new Vector3(0, 1.72f, 0.10f);
             }
+
+            // Модели-игроки (запрос 24.12): GLB tarn450_bike + rider63 вместо
+            // процедурных мешей. Физика не тронута — риг (bikeGrp/bikeFrame/
+            // колёса) остаётся, скрыты только рендереры процедурики.
+            // Масштаб: база рига 1.56 м / межосевая модели 1.48 м (пер 0.35/
+            // −0.74, зад 0.335/+0.74) → 1.05; нуль модели 0.07..0.09 м над
+            // землёй (оси минус радиусы) → опущен, чтобы шины легли на грунт.
+            string glbDir = System.IO.Path.Combine(Application.streamingAssetsPath, "Vmx");
+            bool noGlb = Has(GetArgHash(), "noglb");
+            bikeGlb = noGlb ? null : VmxGlb.Load(System.IO.Path.Combine(glbDir, "tarn450_bike.glb"));
+            if (bikeGlb != null)
+            {
+                bikeGlb.Go.transform.SetParent(bikeGrp, false);
+                bikeGlb.Go.transform.localPosition = new Vector3(0, -0.08f, 0);
+                bikeGlb.Go.transform.localScale = Vector3.one * 1.05f;
+                GlbPart st = bikeGlb.Find("Steering");
+                if (st != null) { gSteer = st.Go.transform; gSteerRest = st.Go.transform.localRotation; }
+                GlbPart gfw = bikeGlb.Find("FrontWheel");
+                if (gfw != null) gFw = gfw.Go.transform;
+                GlbPart grw = bikeGlb.Find("RearWheel");
+                if (grw != null) gRw = grw.Go.transform;
+                if (bikeFrame != null) bikeFrame.GetComponent<MeshRenderer>().enabled = false;
+                if (frontWheel != null) frontWheel.GetComponent<MeshRenderer>().enabled = false;
+                if (rearWheel != null) rearWheel.GetComponent<MeshRenderer>().enabled = false;
+                Debug.Log("GLB bike loaded: steer=" + (gSteer != null) +
+                          " fw=" + (gFw != null) + " rw=" + (gRw != null));
+            }
+            riderGlb = noGlb ? null : VmxGlb.Load(System.IO.Path.Combine(glbDir, "rider63.glb"));
+            if (riderGlb != null)
+            {
+                // Райдер — запозированная присед-фигура (таз наклон вперёд
+                // 50°, голова встречно вперёд, руки вперёд): ступни
+                // (±0.129, 0.525, 0.218), кисти (±0.359, 1.504, −0.075) в
+                // модели. Риг: подножки (±0.26, 0.64, −0.08), grips
+                // (±0.26, 1.30, 0.74), сиденье y≈1.07. Пропорции модели и
+                // рига не совмещаются (у модели ноги вперёд относительно рук
+                // на 0.29 м, у рига на 0.82 м) — компромисс: таз над
+                // сиденьем, стопы впереди подножек, кисти выше grips.
+                foreach (MeshRenderer r in riderGrp.GetComponentsInChildren<MeshRenderer>())
+                    r.enabled = false;
+                riderGlb.Go.transform.SetParent(riderGrp, false);
+                riderGlb.Go.transform.localPosition = new Vector3(0, -1.0f, 0.30f);
+                if (faceGrp != null) faceGrp.gameObject.SetActive(false);  // 3D-голова вместо 2D-вырезки
+                Debug.Log("GLB rider loaded");
+            }
         }
 
         // разворот картинки головы к камере: вызывается каждый кадр из OnGUI,
@@ -1795,6 +1856,16 @@ namespace Vmx
                 Quaternion.Euler(0, (float)(Vmx.SteeringSystem.delta * 57.29578), 0) *
                 Quaternion.Euler((float)(VmxVehicle.whF.ang * 57.29578), 0, 0);
             rearWheel.localRotation = Quaternion.Euler((float)(VmxVehicle.whR.ang * 57.29578), 0, 0);
+            // GLB-модель: рюль рулится и колёса качаются синхронно с ригом.
+            // Знак спина инвертирован: под Ry180 корня локальная ось X узла
+            // смотрит в −X мира, локальный +a = мировый −a (вывод в VmxGlb.cs)
+            if (gSteer != null)
+                gSteer.localRotation =
+                    Quaternion.Euler(0, (float)(Vmx.SteeringSystem.delta * 57.29578), 0) * gSteerRest;
+            if (gFw != null)
+                gFw.localRotation = Quaternion.Euler((float)(-VmxVehicle.whF.ang * 57.29578), 0, 0);
+            if (gRw != null)
+                gRw.localRotation = Quaternion.Euler((float)(-VmxVehicle.whR.ang * 57.29578), 0, 0);
             // поза синхронно с мопедом: рама теперь родитель райдера, поэтому
             // его локальный сдвиг компенсирует ход подвески (рама садится на
             // -comp*0.9), а тангаж вычитает тангаж рамы — иначе кисти уезжают
