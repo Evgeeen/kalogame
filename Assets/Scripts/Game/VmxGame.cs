@@ -78,6 +78,16 @@ namespace Vmx
         GlbPart bikeGlb, riderGlb;
         Transform gSteer, gFw, gRw;
         Quaternion gSteerRest = Quaternion.identity;
+        // IK рук GLB-райера (24.12): кисти всегда на grips. Цель — grip,
+        // записанный в пространстве gSteer на первом кадре (уезжает вместе с
+        // рулём); 2-костный solve (плечо-локоть-кисть, кости вдоль локального
+        // -Y), pole локтя — статический локоть в пространстве Torso. Корпус/
+        // ноги не трогаются — двигаются только UpperArm/Forearm.
+        Transform gTorso, gUA_L, gFA_L, gHandL, gUA_R, gFA_R, gHandR;
+        Vector3 gripL_local, gripR_local, poleLocalL, poleLocalR;
+        bool gripAnchorInit;
+        int glbTick;
+        float armL1 = 0.30f, armL2 = 0.265f;
         float camLogT;
         // спешивание: процедурный райдер (стоя) виден только onFoot, GLB-
         // присед — только в седле; наборы рендереров собираются в BuildBikeScene
@@ -1629,11 +1639,37 @@ namespace Vmx
                 PoseDelta(riderGlb, "Shin_L", 1.3f);
                 PoseDelta(riderGlb, "Shin_R", 1.3f);
                 riderGlb.Go.transform.localPosition = new Vector3(0, -0.904f, 0.416f);
+                // ссылки для попёльного IK рук (кисти на grips, 24.12)
+                gTorso = riderGlb.Find("Torso") != null ? riderGlb.Find("Torso").Go.transform : null;
+                gUA_L = FindArm(riderGlb, "UpperArm_L"); gFA_L = FindArm(riderGlb, "Forearm_L"); gHandL = FindArm(riderGlb, "Hand_L");
+                gUA_R = FindArm(riderGlb, "UpperArm_R"); gFA_R = FindArm(riderGlb, "Forearm_R"); gHandR = FindArm(riderGlb, "Hand_R");
                 if (faceGrp != null) faceGrp.gameObject.SetActive(false);  // 3D-голова вместо 2D-вырезки
                 glbRiderRens = new List<MeshRenderer>();
                 foreach (MeshRenderer r in riderGlb.Go.GetComponentsInChildren<MeshRenderer>())
                     glbRiderRens.Add(r);
                 Debug.Log("GLB rider loaded");
+            }
+            // DIAG 24.12: модель не видна в кадре — логируем мир-позицию,
+            // активность, число рендереров/треугольников (bikeGrp — визуальный
+            // корень, должен ехать за физригом)
+            if (bikeGlb != null || riderGlb != null)
+            {
+                string Diag(GlbPart g)
+                {
+                    if (g == null) return "null";
+                    var rms = g.Go.GetComponentsInChildren<MeshRenderer>();
+                    int tri = 0; int en = 0;
+                    foreach (var r in rms)
+                    {
+                        if (r.enabled) en++;
+                        var mf = r.GetComponent<MeshFilter>();
+                        if (mf != null && mf.sharedMesh != null) tri += mf.sharedMesh.triangles.Length / 3;
+                    }
+                    return "world=" + g.Go.transform.position + " active=" + g.Go.activeInHierarchy +
+                           " rend=" + rms.Length + " en=" + en + " tris=" + tri;
+                }
+                Debug.Log("GLB DIAG bikeGrp world=" + (bikeGrp != null ? bikeGrp.transform.position.ToString() : "-") +
+                          " | bike: " + Diag(bikeGlb) + " | rider: " + Diag(riderGlb));
             }
         }
 
@@ -1672,6 +1708,59 @@ namespace Vmx
             if (p != null)
                 p.Go.transform.localRotation =
                     Quaternion.Euler(deg, 0, 0) * p.Go.transform.localRotation;
+        }
+
+        static Transform FindArm(GlbPart root, string name)
+        {
+            GlbPart p = root.Find(name);
+            return p != null ? p.Go.transform : null;
+        }
+
+        // 2-костный IK: кисть (конец цепи UpperArm→Forearm→Hand, кости вдоль
+        // локального -Y) на target. pole — направление сгиба локтя (мир).
+        // Ставит локальные повороты UpperArm/Forearm; Hand идёт за Forearm.
+        // 24.12 — кисти на grips при повороте руля.
+        static void SolveArmIK(Transform ua, Transform fa, Vector3 target, Vector3 pole,
+            float L1, float L2)
+        {
+            Vector3 S = ua.position;
+            Vector3 st = target - S;
+            float d = st.magnitude;
+            if (d < 1e-4f) return;
+            Vector3 dir = st / d;
+            float dc = Mathf.Clamp(d, Mathf.Abs(L1 - L2) + 1e-3f, (L1 + L2) * 0.999f);
+            float cosS = Mathf.Clamp((L1 * L1 + dc * dc - L2 * L2) / (2f * L1 * dc), -1f, 1f);
+            float sOff = Mathf.Acos(cosS);
+            Vector3 p = pole - dir * Vector3.Dot(pole, dir);
+            if (p.sqrMagnitude < 1e-6f) p = Vector3.Cross(dir, Vector3.up);
+            if (p.sqrMagnitude < 1e-6f) p = Vector3.Cross(dir, Vector3.right);
+            if (p.sqrMagnitude < 1e-8f) return;
+            p.Normalize();
+            // ось отгиба — dir×p, а не p: вращение dir вокруг p уводит локоть
+            // на 90° не в ту плоскость (кисть до цели, рукав торчит — баг
+            // 24.12, чек Lerr=0 при кривом локте). Вокруг dir×p отклонение
+            // идёт ровно в сторону полюса: (dir×p)×dir = p
+            Vector3 upperDir = Quaternion.AngleAxis(sOff * Mathf.Rad2Deg, Vector3.Cross(dir, p)) * dir;
+            Vector3 elbow = S + upperDir * L1;
+            Vector3 foreDir = target - elbow;
+            if (foreDir.sqrMagnitude < 1e-8f) foreDir = upperDir;
+            foreDir.Normalize();
+            Quaternion qU = Quaternion.FromToRotation(Vector3.down, upperDir);
+            Quaternion qF = Quaternion.FromToRotation(Vector3.down, foreDir);
+            ua.localRotation = Quaternion.Inverse(ua.parent.rotation) * qU;
+            fa.localRotation = Quaternion.Inverse(qU) * qF;
+        }
+
+        // Полюс локтя: смещение статического локтя относительно линии
+        // плечо→кисть, в пространстве Torso (стабилен относительно корпуса).
+        // Определяет, в какую сторону сгибается локоть. 24.12
+        static Vector3 ElbowPole(Transform ua, Transform fa, Transform hand, Transform torso)
+        {
+            Vector3 dirST = (hand.position - ua.position).normalized;
+            Vector3 e = fa.position - ua.position;
+            Vector3 pv = e - dirST * Vector3.Dot(e, dirST);
+            if (pv.sqrMagnitude < 1e-6f) pv = Vector3.down;
+            return Quaternion.Inverse(torso.rotation) * pv.normalized;
         }
 
         void BuildCaches()
@@ -1944,6 +2033,42 @@ namespace Vmx
                 double bodyPitch = pitchExtra * 1.3 - b.wShift * 0.35 + b.whAng * 0.45;
                 bodyGrp.localRotation = Quaternion.Euler((float)(bodyPitch * 180 / Math.PI), 0, 0);
                 bodyGrp.localPosition = new Vector3(0, 0.05f, (float)(b.wShift * 0.16 - b.whAng * 0.08));
+                // Кисти на grips (24.12): grip записан в пространстве gSteer на
+                // первом кадре (далее следует за поворотом руля); IK двигает
+                // только UpperArm/Forearm — корпус/ноги не трогаются
+                if (gSteer != null && gTorso != null && gHandL != null && gHandR != null
+                    && gUA_L != null && gFA_L != null && gUA_R != null && gFA_R != null)
+                {
+                    glbTick++;
+                    // якорь — только после стабилизации трансформов (мир-матрица
+                    // первого кадра может быть протухшей, 24.12)
+                    if (!gripAnchorInit && glbTick > 10)
+                    {
+                        gripL_local = gSteer.InverseTransformPoint(gHandL.position);
+                        gripR_local = gSteer.InverseTransformPoint(gHandR.position);
+                        armL1 = Mathf.Max(0.05f, Vector3.Distance(gUA_L.position, gFA_L.position));
+                        armL2 = Mathf.Max(0.05f, Vector3.Distance(gFA_L.position, gHandL.position));
+                        poleLocalL = ElbowPole(gUA_L, gFA_L, gHandL, gTorso);
+                        poleLocalR = ElbowPole(gUA_R, gFA_R, gHandR, gTorso);
+                        gripAnchorInit = true;
+                        Debug.Log("GLB IK anchor L1=" + armL1.ToString("F3") +
+                                  " L2=" + armL2.ToString("F3") + " gripL=" + gripL_local);
+                    }
+                    if (gripAnchorInit)
+                    {
+                        Vector3 poleLw = gTorso.rotation * poleLocalL;
+                        Vector3 poleRw = gTorso.rotation * poleLocalR;
+                        Vector3 tL = gSteer.TransformPoint(gripL_local);
+                        Vector3 tR = gSteer.TransformPoint(gripR_local);
+                        SolveArmIK(gUA_L, gFA_L, tL, poleLw, armL1, armL2);
+                        SolveArmIK(gUA_R, gFA_R, tR, poleRw, armL1, armL2);
+                        if (glbTick % 60 == 0)
+                            Debug.Log("GLB IK chk Lerr=" +
+                                      Vector3.Distance(gHandL.position, tL).ToString("F3") +
+                                      " Rerr=" + Vector3.Distance(gHandR.position, tR).ToString("F3") +
+                                      " tL=" + tL + " hL=" + gHandL.position);
+                    }
+                }
             }
         }
 

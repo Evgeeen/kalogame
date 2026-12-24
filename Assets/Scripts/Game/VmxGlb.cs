@@ -161,6 +161,8 @@ namespace Vmx
                 var allV = new List<Vector3>();
                 var allN = new List<Vector3>();
                 var matsOut = new Material[nP];
+                var trisPerPrim = new List<int[]>();
+                int diagV = -1, diagI = -1, diagHasIdx = 0;
                 for (int pi = 0; pi < nP; pi++)
                 {
                     var prim = (Dictionary<string, object>)prims[pi];
@@ -180,16 +182,28 @@ namespace Vmx
                     {
                         var idx = ReadIdx(accessors, bufferViews, buffer0, Convert.ToInt32(prim["indices"]));
                         foreach (int ix in idx) tris.Add(vOff + ix);
+                        if (pi == 0) { diagI = idx.Count; diagHasIdx = 1; }
                     }
                     else
                         for (int i = 0; i < v.Count; i++) tris.Add(vOff + i);
-                    mesh.SetTriangles(tris, pi);
+                    if (pi == 0) diagV = v.Count;
+                    trisPerPrim.Add(tris.ToArray());
                     int matI = prim.ContainsKey("material") ? Convert.ToInt32(prim["material"]) : -1;
                     matsOut[pi] = GetMat(mats, matI);
                 }
+                // Сначала вершины, потом треугольники — как в VmxMesh/VmxParticles:
+                // SetTriangles валидирует индексы против текущего vertexCount;
+                // если вершины ещё не заданы, все индексы вне диапазона и
+                // отбрасываются → tri=0, модель невидима (24.12)
                 mesh.SetVertices(allV);
                 mesh.SetNormals(allN);
+                for (int pi = 0; pi < nP; pi++)
+                    mesh.SetTriangles(trisPerPrim[pi], pi);
                 mesh.RecalculateBounds();
+                if (Debug.isDebugBuild || true)
+                    Debug.Log("GLB MESHDIAG node=" + name + " nP=" + nP +
+                              " prim0: v=" + diagV + " hasIdx=" + diagHasIdx + " idxN=" + diagI +
+                              " => mesh vert=" + mesh.vertexCount + " tri=" + mesh.triangles.Length);
                 MeshFilter mf = go.AddComponent<MeshFilter>();
                 mf.sharedMesh = mesh;
                 part.Mf = mf;
@@ -241,8 +255,12 @@ namespace Vmx
                 m.SetFloat("_Metallic", (float)met);
                 m.SetFloat("_Smoothness", (float)(1.0 - rgh));
             }
-            if (md.ContainsKey("doubleSided") && (bool)md["doubleSided"])
-                m.SetInt("_Cull", 0);
+            // Отсечение задних граней ВЫКЛ: обходка треугольников glTF —
+            // CCW-передняя (правая система), Unity (левая) без зеркалирования
+            // читает её как inside-out; при включённом _Cull модель целиком
+            // отсекается и невидима (24.12). Нормали при этом внешние, поэтому
+            // освещение корректно.
+            m.SetInt("_Cull", 0);
             m.name = "glbmat:" + mn;
             sMats[mn] = m;
             return m;
