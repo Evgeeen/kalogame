@@ -2044,8 +2044,13 @@ namespace Vmx
                     // первого кадра может быть протухшей, 24.12)
                     if (!gripAnchorInit && glbTick > 10)
                     {
-                        gripL_local = gSteer.InverseTransformPoint(gHandL.position);
-                        gripR_local = gSteer.InverseTransformPoint(gHandR.position);
+                        // Реальные griпы — материал Grip_teal в mesh Steering
+                        // (центроиды кластеров ±X, посчитаны из GLB-вершин
+                        // 24.12). Якорь из запечённой позы давал руки на
+                        // лебёдках (−0.25,0.09,−0.45 против griпа −0.347,
+                        // 0.266,0.017 — перчатки внутри руля вместо торцов).
+                        gripL_local = new Vector3(-0.347f, 0.266f, 0.0166f);
+                        gripR_local = new Vector3(0.347f, 0.266f, 0.0167f);
                         armL1 = Mathf.Max(0.05f, Vector3.Distance(gUA_L.position, gFA_L.position));
                         armL2 = Mathf.Max(0.05f, Vector3.Distance(gFA_L.position, gHandL.position));
                         poleLocalL = ElbowPole(gUA_L, gFA_L, gHandL, gTorso);
