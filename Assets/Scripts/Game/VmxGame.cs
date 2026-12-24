@@ -1597,17 +1597,30 @@ namespace Vmx
             if (riderGlb != null)
             {
                 // Райдер — запозированная присед-фигура (таз наклон вперёд
-                // 50°, голова встречно вперёд, руки вперёд): ступни
-                // (±0.129, 0.525, 0.218), кисти (±0.359, 1.504, −0.075) в
-                // модели. Риг: подножки (±0.26, 0.64, −0.08), grips
-                // (±0.26, 1.30, 0.74), сиденье y≈1.07. Пропорции модели и
-                // рига не совмещаются (у модели ноги вперёд относительно рук
-                // на 0.29 м, у рига на 0.82 м) — компромисс: таз над
-                // сиденьем, стопы впереди подножек, кисти выше grips.
+                // 50°, голова встречно вперёд, руки вперёд). Посадка и поза —
+                // офлайн-решение 2-bone IK (rider_ik.py 24.12): кисти на
+                // grips, стопы у подножек, таз над сиденьем (см. PoseDelta
+                // ниже). Пропорции модели и рига не совмещаются идеально:
+                // стопы встают в 9 см внутрь подножек — предел расстановки
+                // ног этой модели.
                 foreach (MeshRenderer r in riderGrp.GetComponentsInChildren<MeshRenderer>())
                     r.enabled = false;
                 riderGlb.Go.transform.SetParent(riderGrp, false);
-                riderGlb.Go.transform.localPosition = new Vector3(0, -1.0f, 0.30f);
+                // поза — офлайн-решение 2-bone IK (rider_ik.py, cost 0.028):
+                // кисти на grips (±0.26,1.30,0.74) с точностью ~1 мм, стопы
+                // в 9 см внутрь подножек (предел расстановки ног модели),
+                // таз над сиденьем. Дельты вокруг X поверх запечённой позы
+                // (compose delta·rest); P = корень в bikeFrame минус riderGrp
+                PoseDelta(riderGlb, "Torso", -23.2f);
+                PoseDelta(riderGlb, "UpperArm_L", 50.6f);
+                PoseDelta(riderGlb, "UpperArm_R", 50.6f);
+                PoseDelta(riderGlb, "Forearm_L", 20.9f);
+                PoseDelta(riderGlb, "Forearm_R", 20.9f);
+                PoseDelta(riderGlb, "Thigh_L", -24.2f);
+                PoseDelta(riderGlb, "Thigh_R", -24.2f);
+                PoseDelta(riderGlb, "Shin_L", 1.3f);
+                PoseDelta(riderGlb, "Shin_R", 1.3f);
+                riderGlb.Go.transform.localPosition = new Vector3(0, -0.904f, 0.416f);
                 if (faceGrp != null) faceGrp.gameObject.SetActive(false);  // 3D-голова вместо 2D-вырезки
                 Debug.Log("GLB rider loaded");
             }
@@ -1637,6 +1650,17 @@ namespace Vmx
             go.AddComponent<MeshFilter>().sharedMesh = mb.ToMesh();
             go.AddComponent<MeshRenderer>().sharedMaterial = chunkMat;
             return go.transform;
+        }
+
+        // поза GLB-райдера: дельта X-поворота поверх запечённой ротации
+        // узла (решение офлайн-IK, 24.12); compose delta·rest — как в
+        // солвере (qmul(qaxis(X,deg), rest))
+        static void PoseDelta(GlbPart root, string name, float deg)
+        {
+            GlbPart p = root.Find(name);
+            if (p != null)
+                p.Go.transform.localRotation =
+                    Quaternion.Euler(deg, 0, 0) * p.Go.transform.localRotation;
         }
 
         void BuildCaches()
