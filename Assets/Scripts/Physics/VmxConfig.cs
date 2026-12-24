@@ -626,6 +626,12 @@ namespace Vmx
         // Gaussian-проход по высотам вершин коллайдера сглаживает колени;
         // sigma — в ячейках меша (1 м). 0 = выкл (baseline).
         public double groundSmoothSigma = 0.45;
+        // Задача 5 (24.12): плечо центральной разности gSusp (нормаль/градиент
+        // для подвески, SuspDist, RiderBalance). 6.0 = baseline (сглаживает
+        // пилу билинейной сетки); A/B-ключ: на рампе 8 м окно ±e размазывает
+        // уклон на горизонт (замер: gSusp читает ≤0.20 из 0.47 реального,
+        // нормаль расходится на 21-25° у края). 0.5..12
+        public double gSuspE = 6.0;
     }
 
     public static class VmxConfig
@@ -914,6 +920,7 @@ namespace Vmx
             d.wetWaterProx   = Chk(d.wetWaterProx,   "wetWaterProx",   d.wetWaterProx,   def.wetWaterProx,   0.0, 2.0);
             d.wetNoise       = Chk(d.wetNoise,       "wetNoise",       d.wetNoise,       def.wetNoise,       0.0, 1.0);
             d.groundSmoothSigma = Chk(d.groundSmoothSigma, "groundSmoothSigma", d.groundSmoothSigma, def.groundSmoothSigma, 0.0, 2.0);
+            d.gSuspE          = Chk(d.gSuspE,          "gSuspE",          d.gSuspE,          def.gSuspE,          0.5, 12.0);
             if (double.IsNaN(d.wetnessOverride) || d.wetnessOverride < -1 || d.wetnessOverride > 1)
             {
                 Debug.Log("CONFIG WARN wetnessOverride " + d.wetnessOverride + " outside [-1;1], default " + def.wetnessOverride);

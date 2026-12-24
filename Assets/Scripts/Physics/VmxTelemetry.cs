@@ -65,7 +65,10 @@ namespace Vmx
             "sfsF,sfdF,sfbF,sldF,scfF,sfsR,sfdR,sfbR,sldR,scfR," +
             // задача 3 (24.12): момент на заднем колесе этого шага
             // (tDriveR+tBrakeR, Н·м) — сверка задержки chainF (scfR)
-            "chainTNet";
+            "chainTNet," +
+            // diag задачи 5 (24.12): угол нормали gSusp vs реальный (deg),
+            // градиент gSusp в контакте зада — размазывание рампы на горизонт
+            "nAngF,nAngR,gsxR,gszR";
 
         public static void Init(string teleout)
         {
@@ -189,6 +192,7 @@ namespace Vmx
             A(SuspensionSystem.dbgFbR); A(SuspensionSystem.dbgLandR);
             A(SuspensionSystem.dbgChainR);
             A(SuspensionSystem.chainTNet);
+            A(v.dbgNangF); A(v.dbgNangR); A(v.dbgGsxR); A(v.dbgGszR);
             sb.Length = sb.Length - 1;   // убрать запятую после последнего поля
             w.Write(sb.ToString());
             w.Write('\n');

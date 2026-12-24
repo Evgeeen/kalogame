@@ -133,6 +133,20 @@ namespace Vmx
         public double dbgLongF, dbgSuspFF, dbgSuspRF, dbgRoll, dbgPitch;
         // Шины (этап 3б): углы постановки и силы контакта — телеметрия CSV
         public double dbgAlphaF, dbgAlphaR;
+        // diag задачи 5 (24.12): угол между реальной нормалью луча и нормалью
+        // gSusp (grad), градиент gSusp в контакте зада — телеметрия
+        public double dbgNangF, dbgNangR, dbgGsxR, dbgGszR;
+
+        static double AngDeg(Vector3 a, Vector3 b)
+        {
+            double d = Vector3.Dot(a.normalized, b.normalized);
+            return Math.Acos(M.Clamp(d, -1, 1)) * 57.2958;
+        }
+        static Vector3 GNormal(Vector3 p)
+        {
+            V2 g = gSusp(p);
+            return new Vector3((float)-g.x, 1f, (float)-g.z).normalized;
+        }
         public double dbgTFxl, dbgTFyl, dbgTFxr, dbgTFyr, dbgTUtil;
         public double dbgTUtilF;           // загрузка ПЕРЕДнего колеса (fix-2 задача 6)
         public bool gF, gR;           // касания лучей в этом шаге
@@ -418,6 +432,14 @@ namespace Vmx
             // для AddForceAtPosition(n·total, anchor))
             double vnF = SuspensionSystem.Step(true, rb, rb.mass, pF, hf.point, dF, ctF, LREST_F, dt, landDampT);
             double vnR = SuspensionSystem.Step(false, rb, rb.mass, pR, hr.point, dR, ctR, LREST_R, dt, landDampT);
+            // diag задачи 5 (24.12): нормаль gSusp (плечо e=6, SuspensionSystem)
+            // ПРОТИВ фактической нормали луча в точке контакта + градиент
+            // gSusp в точке зада — замер «размазывания» нормали рампы на
+            // горизонт после края (телеметрия nAngF/R, gsxR/gszR)
+            dbgNangF = gF ? AngDeg(hf.normal, GNormal(hf.point)) : 0;
+            dbgNangR = gR ? AngDeg(hr.normal, GNormal(hr.point)) : 0;
+            if (gR) { V2 gR2 = gSusp(hr.point); dbgGsxR = gR2.x; dbgGszR = gR2.z; }
+            else { dbgGsxR = 0; dbgGszR = 0; }
             // Ф1: ход в поля — визуал подвески просядет на кочках (в воздухе
             // ход интегрируется к нулю — свободный отбой, SuspensionSystem)
             suspCompF = SuspensionSystem.front.s;
@@ -1255,7 +1277,8 @@ namespace Vmx
         // SuspensionSystem (направление силы подвески, ТЗ §7)
         internal static V2 gSusp(Vector3 p)
         {
-            const double e = 6.0, gmax = 1.5;
+            double e = VmxConfig.Cur.gSuspE;
+            const double gmax = 1.5;
             double gx = (World.HAt(p.x + e, p.z) - World.HAt(p.x - e, p.z)) / (2 * e);
             double gz = (World.HAt(p.x, p.z + e) - World.HAt(p.x, p.z - e)) / (2 * e);
             double m = Math.Sqrt(gx * gx + gz * gz);
