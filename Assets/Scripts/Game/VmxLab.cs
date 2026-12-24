@@ -877,8 +877,10 @@ namespace Vmx
                     return;
             }
 
-            // жёсткий таймаут прогона (страховка от залипания сценария)
-            if (Time.realtimeSinceStartupAsDouble - t0Real > 180) { Fail("hard timeout 180s"); Finish(); }
+            // жёсткий таймаут прогона (страховка от залипания сценария);
+            // labtime= в hash — для свободной езды в интерактиве
+            if (Time.realtimeSinceStartupAsDouble - t0Real > VmxGame.LabTime)
+            { Fail("hard timeout " + VmxGame.LabTime + "s"); Finish(); }
         }
 
         // ---- сценарии: управление через Sim.bk (канал бота) ----

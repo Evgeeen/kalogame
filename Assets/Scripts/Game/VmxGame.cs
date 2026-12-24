@@ -40,6 +40,9 @@ namespace Vmx
         // ---- Physics Lab (этап 1б, ТЗ 28.2/28.6) ----
         public static string LabName;         // hash lab=<scenario>: вместо основного мира — тестовый полигон
         public static string LabSpawn;        // hash labspawn=<s>: точка старта полигона, м вдоль оси
+        public static int LabTime = 180;      // hash labtime=<с>: жёсткий таймаут прогона
+                                              // (в интерактиве — свободная езда без
+                                              // самоубийства через 3 минуты, 24.12)
         public static double LabV;            // hash labv=<м/с>: целевая скорость входа в сценарии
                                               // (замер полёта после препятствия на 70-80 км/ч, 24.12)
         public static string LabOutPath = ""; // hash labout=/путь.json: куда писать сводку прогона
@@ -232,6 +235,7 @@ namespace Vmx
             // кенкере (lab=jumps): спавн прямо перед рампой, без 300-м
             // подъезда через склон и коочки
             LabSpawn = MatchStr(h, "labspawn");
+            LabTime = MatchInt(h, "labtime", 180);
             string labOutArg = MatchStr(h, "labout");
             if (labOutArg != null) LabOutPath = labOutArg;
             WavPath = "";
