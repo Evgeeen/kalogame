@@ -202,6 +202,15 @@ namespace Vmx
         double jumpAirPeakMax;             // макс пик полёта за прогон, м
         int jumpLandN;                     // число касаний air→ground
         double jumpSpMax;                  // макс скорость заезда
+        // Баллистический реф (fix 24.12 «момент отрыва и точка приземления
+        // как реф»): для каждого значимого полёта (>0.3 с, vyTo>0.5) пишется
+        // состояние отрыва (sTo, vTo, vyTo, ang) и прогноз параболой
+        // T=2·vy/g, R=vx·T (плоская земля) против факта (Ract, parErr —
+        // макс |y−парабола| за полёт). Числа в RESULT/логе — база гейта
+        double flyToS, flyToT;             // точка/время отрыва текущего полёта
+        double flyV0x, flyV0y, flyY0;      // состояние скорости/высоты на отрыве
+        double flyParErr, flyParErrMax;    // отклонение от параболы, м (полёт/прогон)
+        int flyN;                          // значимых полётов за прогон
         double slideBetaC, slideBetaCMax, slideBetaP, slideBetaPMax;
         double slideUtilC, slideUtilP, slideSpdC, slideSpdP;
         int slideNC, slideNP;
@@ -363,22 +372,24 @@ namespace Vmx
             if (s <= 494) return 2.0;                             // грязь (h<2.6 + WetAt>0.6)
             if (s <= 502) return 2.0 + 1.0 * (s - 494) / 8;
             if (s <= 578) return H0;                              // трава/камень
-            // Рыхлый грунт (этап 4в, ТЗ §13): коридор s 588..648 на h=1.2 —
+            // Рыхлый грунт (этап 4в, ТЗ §13): коридор s 588..636 на h=1.2 —
             // класс LOOSE в SurfFromH (LabGeom && h 1.1..1.45). Съезд 578..588
-            // (3.0→1.2) и подъём 648..656 (1.2→3.0, smoothstep — fix 24.12).
+            // (3.0→1.2) и подъём 636..648 (1.2→3.0, smoothstep — fix 24.12 v2).
             // dune-проверка origins покрывает s ≤ 624; полоса сама по себе
             // LOOSE по высоте (проверка класса в SurfFromH идёт ДО dune-SAND),
             // а HG-сетка заполняется по всему миру (featByIx) независимо от
             // LABLEN. Сценарий ruts шаттлится по коридору 590..634.
             if (s <= 588) return H0 - 1.8 * (s - 578) / 10;
-            if (s <= 648) return 1.2;
-            // Подход JT (fix 24.12): прежний линейный подъём 636..644
-            // (уклон 0.225) + излом в плоский 3.0 на 644 — спавн/въезд на
-            // 20 м/с вставал в растущий грунт и терял ~3 м/с на ударе
-            // (замер t5x: 20→17.75 за 0.3 с). Плоско до 648 + smoothstep
-            // 648..656 (нулевой уклон на обоих концах) — вход без удара,
-            // LOOSE-полоса 588..648 (ruts-коридор 590..634 не тронут)
-            if (s <= 656) return 1.2 + 1.8 * M.Sstep((s - 648) / 8);
+            if (s <= 636) return 1.2;
+            // Подход JT (fix 24.12 v2): v1 тянула LOOSE до 648 — байк пашет
+            // drag 0.55 по рыхлому 10 м и до lip доезжает 12.48 (старая
+            // геометрия: 15.11) + взлёт на гребне 655 (vyTo=4.11, замер
+            // geo-640). v2: LOOSE короче 636 (ruts-коридор 590..634 цел),
+            // smoothstep-подъём 636..648 (нулевой уклон на обоих концах —
+            // без удара старого линейного 636..644+излом), плоский 648..656;
+            // низ JT-рампы 656 стыкуется касательно (u^4.22: уклон 0 внизу).
+            if (s <= 648) return 1.2 + 1.8 * M.Sstep((s - 636) / 12);
+            if (s <= 656) return H0;
             // JT-01 эталон (ТЗ 24.12): кривая разгона 656..674.13, подъём 2 м,
             // касательная на краю tan25°=0.466 (h=2·u^4.22 → h'(1)=0.466),
             // обрыв 674.13..678.13 (2→0), дальше базовый H0 — посадка на
@@ -1407,13 +1418,36 @@ namespace Vmx
         void StepJumps(Bike b, VmxVehicle v, double s)
         {
             if (b.speed > jumpSpMax) jumpSpMax = b.speed;
-            bool air = b.airT > 0;
+            // флаг воздуха — b.air (пер-шаговый, SyncBike). НЕ b.airT>0:
+            // airT — накопительный (сбрасывается только на входе в следующий
+            // полёт), после первого прыжка оставался >0 навсегда — ветка
+            // приземления (else if) не срабатывала никогда (замер 24.12:
+            // landings=0 при трёх реальных полётах в прогоне)
+            bool air = b.air;
             if (air)
             {
-                jumpPrevAir = 1;
+                if (jumpPrevAir == 0)
+                {
+                    // отрыв — зафиксировать баллистический реф (состояние
+                    // отрыва: точка, скорость, высота)
+                    flyToS = s; flyToT = b.runT;
+                    Vector3 v0 = v.rb.velocity;
+                    flyV0x = v0.x; flyV0y = v0.y;
+                    flyY0 = v.rb.position.y;
+                    flyParErr = 0;
+                }
                 // airPeak сбрасывается физикой в первом опорном шаге —
                 // копим пик полёта здесь, пока он ещё жив
                 if (b.airPeak > jumpAirPeak) jumpAirPeak = b.airPeak;
+                // реф-отклонение: факт против параболы y0+vy·dt−g·dt²/2
+                double dtF = b.runT - flyToT;
+                if (dtF > 0.04)
+                {
+                    double yP = flyY0 + flyV0y * dtF - 4.905 * dtF * dtF;
+                    double errF = Math.Abs(v.rb.position.y - yP);
+                    if (errF > flyParErr) flyParErr = errF;
+                }
+                jumpPrevAir = 1;
             }
             else if (jumpPrevAir == 1)
             {
@@ -1425,6 +1459,22 @@ namespace Vmx
                 Debug.Log("LAB jump land #" + jumpLandN + " t=" + F(b.runT) +
                           " v=" + F(b.speed) + " airPeak=" + F(jumpAirPeak));
                 if (jumpAirPeak > jumpAirPeakMax) jumpAirPeakMax = jumpAirPeak;
+                // значимый полёт —писать реф-строку: отрыв vs факт
+                double flyT = b.runT - flyToT;
+                if (flyT > 0.3 && flyV0y > 0.5)
+                {
+                    flyN++;
+                    if (flyParErr > flyParErrMax) flyParErrMax = flyParErr;
+                    double angTo = Math.Atan2(flyV0y, Math.Abs(flyV0x) > 0.1 ? flyV0x : 0.1) * 57.2958;
+                    double tPred = 2 * flyV0y / 9.81;
+                    double rPred = flyV0x * tPred;
+                    double rAct = s - flyToS;
+                    Debug.Log("LAB jump fly #" + flyN + " sTo=" + F(flyToS) +
+                              " vTo=" + F(flyV0x) + " vyTo=" + F(flyV0y) +
+                              " ang=" + F(angTo) + "° Tpred=" + F(tPred) +
+                              " Rpred=" + F(rPred) + " Ract=" + F(rAct) +
+                              " parErr=" + F(flyParErr) + "m");
+                }
                 jumpAirPeak = 0;
             }
             if (jumpKickT > 0)
@@ -2737,6 +2787,8 @@ namespace Vmx
                     sb.Append(" kickLast=").Append(F(jumpKickLast));
                     sb.Append(" vMax=").Append(F(jumpSpMax)).Append("m/s");
                     sb.Append(" airPeakMax=").Append(F(jumpAirPeakMax)).Append("m");
+                    sb.Append(" flies=").Append(flyN);
+                    sb.Append(" parErrMax=").Append(F(flyParErrMax)).Append("m");
                     break;
                 case "accel":
                     sb.Append("t20=").Append(F(t20)).Append("s");
