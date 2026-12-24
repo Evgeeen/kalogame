@@ -79,6 +79,9 @@ namespace Vmx
         Transform gSteer, gFw, gRw;
         Quaternion gSteerRest = Quaternion.identity;
         float camLogT;
+        // спешивание: процедурный райдер (стоя) виден только onFoot, GLB-
+        // присед — только в седле; наборы рендереров собираются в BuildBikeScene
+        List<MeshRenderer> procRiderRens, glbRiderRens;
         GameObject cacheGo;
         bool ready;
         // текст ошибки построения мира: в WebGL Application.Quit ничего не
@@ -1607,8 +1610,9 @@ namespace Vmx
                 // ниже). Пропорции модели и рига не совмещаются идеально:
                 // стопы встают в 9 см внутрь подножек — предел расстановки
                 // ног этой модели.
+                procRiderRens = new List<MeshRenderer>();
                 foreach (MeshRenderer r in riderGrp.GetComponentsInChildren<MeshRenderer>())
-                    r.enabled = false;
+                { r.enabled = false; procRiderRens.Add(r); }
                 riderGlb.Go.transform.SetParent(riderGrp, false);
                 // поза — офлайн-решение 2-bone IK (rider_ik.py, cost 0.028):
                 // кисти на grips (±0.26,1.30,0.74) с точностью ~1 мм, стопы
@@ -1626,6 +1630,9 @@ namespace Vmx
                 PoseDelta(riderGlb, "Shin_R", 1.3f);
                 riderGlb.Go.transform.localPosition = new Vector3(0, -0.904f, 0.416f);
                 if (faceGrp != null) faceGrp.gameObject.SetActive(false);  // 3D-голова вместо 2D-вырезки
+                glbRiderRens = new List<MeshRenderer>();
+                foreach (MeshRenderer r in riderGlb.Go.GetComponentsInChildren<MeshRenderer>())
+                    glbRiderRens.Add(r);
                 Debug.Log("GLB rider loaded");
             }
         }
@@ -1908,9 +1915,19 @@ namespace Vmx
                 riderGrp.localPosition = new Vector3(0.95f, (float)(0.95 + comp * 0.9), 0.15f);
                 bodyGrp.localRotation = Quaternion.identity;
                 bodyGrp.localPosition = new Vector3(0, 0.05f, 0);
+                // спешивание: показываем процедурного райдера (стоя), GLB-
+                // присед висящим рядом не должен
+                if (procRiderRens != null)
+                    for (int i = 0; i < procRiderRens.Count; i++) procRiderRens[i].enabled = true;
+                if (glbRiderRens != null)
+                    for (int i = 0; i < glbRiderRens.Count; i++) glbRiderRens[i].enabled = false;
             }
             else
             {
+                if (procRiderRens != null)
+                    for (int i = 0; i < procRiderRens.Count; i++) procRiderRens[i].enabled = false;
+                if (glbRiderRens != null)
+                    for (int i = 0; i < glbRiderRens.Count; i++) glbRiderRens[i].enabled = true;
                 double pose = M.Clamp(Math.Abs(b.speed) / 8, 0, 1);
                 double pitchExtra = 0;
                 if (Sim.CurBrake()) pitchExtra = 0.16 * pose;
