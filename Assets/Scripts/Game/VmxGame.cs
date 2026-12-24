@@ -16,6 +16,7 @@ namespace Vmx
         static int ShotEvery, capN, shotF;
         static bool topView;
         static int camFront;                 // 0 — вид изза спины, 1 — спереди байка
+        static bool camSnap;                 // мгновенная установка камеры (смена вида)
         public static int TMax;
         public static double[] TP;
         public static double[] ProfAt;
@@ -1030,8 +1031,22 @@ namespace Vmx
                 }
             }
             if (Input.GetKeyDown(KeyCode.P) || Input.GetKeyDown(KeyCode.Escape)) TogglePause();
+            // смена вида камеры: V или кнопка внизу слева (24.12 — просьба
+            // игрока: вид сбоку кнопкой, «оч криво всё» без него)
+            if (Input.GetKeyDown(KeyCode.V)) CycleView();
             // звук: M или кнопка внизу слева (WebGL — мышкой)
             if (Input.GetKeyDown(KeyCode.M)) VmxAudio.Muted = !VmxAudio.Muted;
+        }
+
+        // цикл видов: сзади → спереди → сбоку → сзади. camSnap — камера
+        // встаёт на место мгновенно, иначе секунда летит через карту
+        // (сглаживание k=5.2..7.7 тянет через весь уровень).
+        void CycleView()
+        {
+            if (!Side && camFront == 0) camFront = 1;
+            else if (camFront > 0) { camFront = 0; Side = true; }
+            else { Side = false; }
+            camSnap = true;
         }
 
         void TogglePause()
@@ -1227,7 +1242,9 @@ namespace Vmx
             bool front = camFront > 0 && !topView;
             if (Side)
             {
-                tx = px + Math.Cos(pyaw) * 9; tz = pz - Math.Sin(pyaw) * 9; ty = gh + 2.5;
+                // вид сбоку (кнопка/V, 24.12): 7.5 м правее курса, 1.8 м над
+                // грунтом — прежние 9 м/2.5 м дали «кривой» ракурс сверху
+                tx = px + Math.Cos(pyaw) * 7.5; tz = pz - Math.Sin(pyaw) * 7.5; ty = gh + 1.8;
             }
             else if (front)
             {
@@ -1264,9 +1281,9 @@ namespace Vmx
             // зазор 18.3 м против 8.4 м на разгоне). Обратная пропорция:
             // на скорости камера следирует плотнее (rate 5.2→7.7), лаг ~4 м.
             double k = Math.Min(1, dt * (5.2 + Math.Min(2.5, spd * 0.08)));
-            // после телепорта (респавн) камера встаёт на место сразу — иначе
-            // полсекунды летит через карту
-            if (poseJump) { camX = tx; camY = ty; camZ = tz; }
+            // после телепорта (респавн) и смены вида камера встаёт на место
+            // сразу — иначе полсекунды/секунда летит через карту
+            if (poseJump || camSnap) { camX = tx; camY = ty; camZ = tz; lookY = double.NaN; camSnap = false; }
             camX += (tx - camX) * k; camY += (ty - camY) * k; camZ += (tz - camZ) * k;
             double camH = World.HAt(camX, camZ) + 1.6;
             if (camY < camH - 2.2) camY = camH;
@@ -1629,16 +1646,22 @@ namespace Vmx
                 // в 9 см внутрь подножек (предел расстановки ног модели),
                 // таз над сиденьем. Дельты вокруг X поверх запечённой позы
                 // (compose delta·rest); P = корень в bikeFrame минус riderGrp
-                PoseDelta(riderGlb, "Torso", -23.2f);
-                PoseDelta(riderGlb, "UpperArm_L", 50.6f);
-                PoseDelta(riderGlb, "UpperArm_R", 50.6f);
-                PoseDelta(riderGlb, "Forearm_L", 20.9f);
-                PoseDelta(riderGlb, "Forearm_R", 20.9f);
-                PoseDelta(riderGlb, "Thigh_L", -24.2f);
-                PoseDelta(riderGlb, "Thigh_R", -24.2f);
-                PoseDelta(riderGlb, "Shin_L", 1.3f);
-                PoseDelta(riderGlb, "Shin_R", 1.3f);
-                riderGlb.Go.transform.localPosition = new Vector3(0, -0.904f, 0.416f);
+                // поза «атакующая» (референс игрока 24.12): солвер
+                // Tools/vmx-rider-ik.py + член «тангаж корпуса −55° от
+                // вертикали» (hipsRest −51° + дельта; без члена солвер
+                // клал корпус в горизонт — «супермен над баком»). Таз 1.28 м
+                // (стойка на подножках), кисти на grips, стопы на подножках.
+                // P_bikeFrame (0,0.093,0.491) − riderGrp (0,1,0) → код.
+                PoseDelta(riderGlb, "Torso", -3.9f);
+                PoseDelta(riderGlb, "UpperArm_L", 9.9f);
+                PoseDelta(riderGlb, "UpperArm_R", 9.9f);
+                PoseDelta(riderGlb, "Forearm_L", 8.4f);
+                PoseDelta(riderGlb, "Forearm_R", 8.4f);
+                PoseDelta(riderGlb, "Thigh_L", -32.7f);
+                PoseDelta(riderGlb, "Thigh_R", -32.7f);
+                PoseDelta(riderGlb, "Shin_L", 6.0f);
+                PoseDelta(riderGlb, "Shin_R", 6.0f);
+                riderGlb.Go.transform.localPosition = new Vector3(0, -0.907f, 0.491f);
                 // ссылки для попёльного IK рук (кисти на grips, 24.12)
                 gTorso = riderGlb.Find("Torso") != null ? riderGlb.Find("Torso").Go.transform : null;
                 gUA_L = FindArm(riderGlb, "UpperArm_L"); gFA_L = FindArm(riderGlb, "Forearm_L"); gHandL = FindArm(riderGlb, "Hand_L");
@@ -2044,13 +2067,15 @@ namespace Vmx
                     // первого кадра может быть протухшей, 24.12)
                     if (!gripAnchorInit && glbTick > 10)
                     {
-                        // Реальные griпы — материал Grip_teal в mesh Steering
-                        // (центроиды кластеров ±X, посчитаны из GLB-вершин
-                        // 24.12). Якорь из запечённой позы давал руки на
-                        // лебёдках (−0.25,0.09,−0.45 против griпа −0.347,
-                        // 0.266,0.017 — перчатки внутри руля вместо торцов).
-                        gripL_local = new Vector3(-0.347f, 0.266f, 0.0166f);
-                        gripR_local = new Vector3(0.347f, 0.266f, 0.0167f);
+                        // Якорь — фактическая позиция кистей запечённой позы
+                        // в пространстве gSteer. ВАЖНО: материал Grip_teal в
+                        // mesh Steering — НЕ griпы (его центроид (±0.347,
+                        // 0.266, 0.017) даёт кисти на 47 см позади руля —
+                        // перчатки у лебёдок, кадр 24.12 «ты ебанутый?»);
+                        //записанные с кистей (±0.25,0.09,−0.45) → bikeFrame
+                        // (±0.26,1.30,0.74) сходятся с целью офлайн-IK.
+                        gripL_local = gSteer.InverseTransformPoint(gHandL.position);
+                        gripR_local = gSteer.InverseTransformPoint(gHandR.position);
                         armL1 = Mathf.Max(0.05f, Vector3.Distance(gUA_L.position, gFA_L.position));
                         armL2 = Mathf.Max(0.05f, Vector3.Distance(gFA_L.position, gHandL.position));
                         poleLocalL = ElbowPole(gUA_L, gFA_L, gHandL, gTorso);
@@ -2071,7 +2096,9 @@ namespace Vmx
                             Debug.Log("GLB IK chk Lerr=" +
                                       Vector3.Distance(gHandL.position, tL).ToString("F3") +
                                       " Rerr=" + Vector3.Distance(gHandR.position, tR).ToString("F3") +
-                                      " tL=" + tL + " hL=" + gHandL.position);
+                                      " dL=" + Vector3.Distance(gUA_L.position, tL).ToString("F3") +
+                                      " dR=" + Vector3.Distance(gUA_R.position, tR).ToString("F3") +
+                                      " Lreach=" + (armL1 + armL2).ToString("F3"));
                     }
                 }
             }
@@ -2354,9 +2381,11 @@ namespace Vmx
                 // button-стиля в WebGL терял кириллицу — оставались одни
                 // знаки препинания, а фикс 22px резал подпись на 4K
                 GUI.Label(new Rect(vr.x + 6, vr.y + 6, vr.width - 12, vr.height - 10),
-                    camFront > 0 ? "Камера: СПЕРЕДИ (клик — назад)" : "Камера: сзади (клик — спереди)", hudBtnTxt);
+                    Side ? "Камера: СБОКУ (клик — сзади)"
+                         : camFront > 0 ? "Камера: СПЕРЕДИ (клик — сбоку)"
+                                        : "Камера: сзади (клик — спереди, V)", hudBtnTxt);
                 if (Event.current.type == EventType.MouseUp && vr.Contains(Event.current.mousePosition))
-                    camFront ^= 1;
+                    CycleView();
                 // кнопка звука рядом с камерой: тот же паттерн Box+Label+hit-test
                 // (GUI.Button в WebGL терял кириллицу)
                 Rect sr = new Rect(vr.x + vw + 8, vr.y, vfs * 19f, vh);
