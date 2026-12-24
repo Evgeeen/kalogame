@@ -361,6 +361,18 @@ namespace Vmx
             if (s <= 588) return H0 - 1.8 * (s - 578) / 10;
             if (s <= 636) return 1.2;
             if (s <= 644) return 1.2 + 1.8 * (s - 636) / 8;
+            // JT-01 эталон (ТЗ 24.12): кривая разгона 656..674.13, подъём 2 м,
+            // касательная на краю tan25°=0.466 (h=2·u^4.22 → h'(1)=0.466),
+            // обрыв 674.13..678.13 (2→0), дальше базовый H0 — посадка на
+            // 2 м ниже края, как в ТЗ. Проверено test15 на тест-треке:
+            // peak +0.5%, R −3.5% от эталона ТЗ.
+            if (s >= 656 && s < 674.13)
+            {
+                double u = (s - 656) / (674.13 - 656);
+                return H0 + 2.0 * Math.Pow(u, 4.22);
+            }
+            if (s >= 674.13 && s < 678.13)
+                return H0 + 2.0 * (1 - M.Sstep((s - 674.13) / 4));
             return H0;                                            // выкат
         }
 
@@ -476,7 +488,7 @@ namespace Vmx
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             double x0 = CX - 40, z0 = CZ - 45;
-            const int nx = 724, nz = 91;   // s −40..683 (рыхлый коридор до 644), dz ±45, шаг 1 м
+            const int nx = 812, nz = 91;   // s −40..771 (JT-01 656..678 + посадка), dz ±45, шаг 1 м
             Vector3[] vs = new Vector3[nx * nz];
             for (int jz = 0; jz < nz; jz++)
             {
@@ -558,6 +570,7 @@ namespace Vmx
                     else if (s >= 380 && s < 422) c = new Color32(150, 122, 92, 255);  // dirt
                     else if (s >= 422 && s < 462) c = new Color32(214, 196, 140, 255); // песок
                     else if (s >= 462 && s < 502) c = new Color32(92, 72, 52, 255);    // грязь
+                    else if (s >= 656 && s < 682) c = new Color32(224, 122, 32, 255);  // JT-01 рампа
                     cols[jz * nx + jx] = c;
                 }
             mesh.colors32 = cols;
@@ -671,9 +684,24 @@ namespace Vmx
             // labspawn=<s> переопределяет точку старта (23.12: свободная
             // езда на кенкере — спавн перед рампой, без подъезда 300 м)
             if (VmxGame.LabSpawn != null &&
-                double.TryParse(VmxGame.LabSpawn, out double spOv) && spOv >= 0 && spOv < 590)
+                double.TryParse(VmxGame.LabSpawn, out double spOv) && spOv >= 0 && spOv < 700)
                 sx = spOv;
             VmxVehicle.Inst.Place(CX + sx, CZ, Math.PI / 2);
+            // labv= — НАЧАЛЬНАЯ скорость спауна (для заезда на рампу JT без
+            // разгона): Place обнуляет скорости, выдаём вдоль курса. На склоне
+            // (спавн 640) с нуля байк катится назад и не трогается — клапч
+            // не успевает связать момент против Gravity компоненты склона.
+            if (VmxGame.LabV > 1.0)
+            {
+                Rigidbody rbr = VmxVehicle.Inst.rb;
+                // forward берём аналитически из курса: transform.forward сразу
+                // после Place отдаёт СТАРУЮ ориентацию (замер: v=(0,0,20) при
+                // курсе π/2 — байк скользил боком, speed=0)
+                double yw = Math.PI / 2;
+                rbr.velocity = new Vector3((float)Math.Sin(yw), 0f, (float)Math.Cos(yw)) * (float)VmxGame.LabV;
+                Debug.Log("LAB V0 " + VmxGame.LabV + " m/s v=" + rbr.velocity);
+            }
+            else Debug.Log("LAB V0 skip LabV=" + VmxGame.LabV);
             Sim.state = "play";
             Time.timeScale = 1f;
             t0Real = Time.realtimeSinceStartupAsDouble;
